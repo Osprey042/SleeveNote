@@ -1,0 +1,402 @@
+[
+  {
+    "rank": 1,
+    "album": "Kid A",
+    "artist": "Radiohead",
+    "year": 2000,
+    "genre": "实验摇滚 / IDM / 电子环境",
+    "blurb": "摇滚巨擘抛弃传统吉他编制，将 Warp 厂牌的前卫电子与冷战余韵、千禧焦虑完美缝合，彻底改写了 21 世纪主流另类音乐的范式。"
+  },
+  {
+    "rank": 2,
+    "album": "Funeral",
+    "artist": "Arcade Fire",
+    "year": 2004,
+    "genre": "独立摇滚 / 室内流行 / 后朋克复兴",
+    "blurb": "00 年代巴洛克独立摇滚的巅峰图腾，以宏大的管弦配器、撕裂充沛的情感与群体合唱，宣泄了面对亲人离世与成长幻灭的悲壮生命力。"
+  },
+  {
+    "rank": 3,
+    "album": "Is This It",
+    "artist": "The Strokes",
+    "year": 2001,
+    "genre": "车库摇滚复兴 / 后朋克",
+    "blurb": "凭借粗粝干脆的吉他扫弦、复古低保真律动与曼哈顿浪荡青年的都市倦怠感，一手掀起了全球车库摇滚复兴（Garage Rock Revival）巨浪。"
+  },
+  {
+    "rank": 4,
+    "album": "Stankonia",
+    "artist": "OutKast",
+    "year": 2000,
+    "genre": "南方嘻哈 / 迷幻放克 / 脏南方",
+    "blurb": "打破嘻哈的地域与类型壁垒，将 P-Funk、电子乐与前瞻性节奏融入亚特兰大俚语叙事，把南方嘻哈真正确立为美国流行乐的主导力量。"
+  },
+  {
+    "rank": 5,
+    "album": "Yankee Hotel Foxtrot",
+    "artist": "Wilco",
+    "year": 2002,
+    "genre": "另类乡村 / 实验民谣 / 艺术摇滚",
+    "blurb": "经历被唱片公司解约并率先在互联网免费试听的标志性事件；用无线电杂音、声学拼贴与后 9/11 式的美国焦虑重构了传统根源音乐。"
+  },
+  {
+    "rank": 6,
+    "album": "The Blueprint",
+    "artist": "Jay-Z",
+    "year": 2001,
+    "genre": "经典东岸嘻哈 / 灵魂乐采样",
+    "blurb": "发行于“9·11”当天，Just Blaze 与 Kanye West 凭借极具冲击力的老灵魂乐切片（Soul Sampling），重新擦亮了硬核东岸说唱王座的成色。"
+  },
+  {
+    "rank": 7,
+    "album": "Elephant",
+    "artist": "The White Stripes",
+    "year": 2003,
+    "genre": "车库摇滚 / 蓝调摇滚 / 朋克",
+    "blurb": "极简的双人吉他+鼓编制，以《Seven Nation Army》等跨时代经典证明了原始、狂暴且不加修饰的布鲁斯吉他即兴在数字时代依然拥有统治力。"
+  },
+  {
+    "rank": 8,
+    "album": "The College Dropout",
+    "artist": "Kanye West",
+    "year": 2004,
+    "genre": "嘻哈 / 花栗鼠灵魂乐（Chipmunk Soul）",
+    "blurb": "终结了黑帮说唱的垄断，以中产家庭困境、反消费主义与标志性的人声升调采样，开启了嘻哈音乐关注个体软弱与人文叙事的新时代。"
+  },
+  {
+    "rank": 9,
+    "album": "Sound of Silver",
+    "artist": "LCD Soundsystem",
+    "year": 2007,
+    "genre": "舞曲朋克（Dance-punk） / 电子流行",
+    "blurb": "将 70 年代后朋克乐器现场感与现代电子舞曲（4/4 拍）无缝拼接，在尖锐幽默与中年失落（如《All My Friends》）之间提炼出时代共鸣。"
+  },
+  {
+    "rank": 10,
+    "album": "Illinois",
+    "artist": "Sufjan Stevens",
+    "year": 2005,
+    "genre": "独立民谣 / 室内流行 / 极简管弦",
+    "blurb": "“50 州计划”的巅峰手笔，以精密如钟表的管弦乐编曲、深厚的地方历史掌故与宗教救赎隐喻，奠定了当代概念民谣的标杆。"
+  },
+  {
+    "rank": 11,
+    "album": "Turn On the Bright Lights",
+    "artist": "Interpol",
+    "year": 2002,
+    "genre": "后朋克复兴 / 独立摇滚",
+    "blurb": "纽约下东区的标志之作；冷峻凌厉的低音吉他、深沉机械的声线与哥特式阴郁氛围，构成了后朋克复兴浪潮中最具压迫感的美学范本。"
+  },
+  {
+    "rank": 12,
+    "album": "In Rainbows",
+    "artist": "Radiohead",
+    "year": 2007,
+    "genre": "艺术摇滚 / 电子民谣 / 另类摇滚",
+    "blurb": "既是推翻传统唱片工业发行的“Pay-What-You-Want（随意付费）”革命，也是乐队在精密电子与温暖暖色调声学乐器之间找到的最平衡、最动听的状态。"
+  },
+  {
+    "rank": 13,
+    "album": "Kala",
+    "artist": "M.I.A.",
+    "year": 2007,
+    "genre": "全球贫民窟舞曲 / 嘻哈 / 实验电音",
+    "blurb": "跨越印度、牙买加、特立尼达的田野录音拼贴，用全球化视角与反主流意识形态打破西方电音框架，诞生了《Paper Planes》这样的非凡爆款。"
+  },
+  {
+    "rank": 14,
+    "album": "White Blood Cells",
+    "artist": "The White Stripes",
+    "year": 2001,
+    "genre": "车库摇滚 / 朋克布鲁斯",
+    "blurb": "比《Elephant》更早引爆乐评界的作品，抛弃一切合成器多轨修饰，凭借最纯粹的直觉性录音重新为摇滚乐注入了生机。"
+  },
+  {
+    "rank": 15,
+    "album": "Discovery",
+    "artist": "Daft Punk",
+    "year": 2001,
+    "genre": "法式浩室（French House） / 流行合成器 / 迪斯科",
+    "blurb": "融合 70 年代迪斯科与动漫视觉美学，将 Auto-Tune 转化为高辨识度的情感符号，为后来的 EDM 全球爆发与现代流行舞曲铺平了道路。"
+  },
+  {
+    "rank": 16,
+    "album": "Vespertine",
+    "artist": "Björk",
+    "year": 2001,
+    "genre": "室内电子流行 / 微型拼贴（Microsound） / 艺术流行",
+    "blurb": "比约克艺术野心的私密化呈现；以冰雪般的微观电声、竖琴、合唱团以及极具亲密感的呼吸声，营造出极致脆弱又神圣的情欲微观世界。"
+  },
+  {
+    "rank": 17,
+    "album": "Madvillainy",
+    "artist": "Madvillain",
+    "year": 2004,
+    "genre": "抽象嘻哈（Abstract Hip-hop） / 爵士说唱",
+    "blurb": "嘻哈地下黄金时期的最高杰作；Madlib 尘埃感十足的短小黑胶采样与 MF DOOM 惊人的多音节内嵌押韵，彻底颠覆了传统歌曲结构的常规模式。"
+  },
+  {
+    "rank": 18,
+    "album": "Original Pirate Material",
+    "artist": "The Streets",
+    "year": 2002,
+    "genre": "UK Garage / 英国嘻哈 / 细碎电声",
+    "blurb": "英国工人阶级青年文化的划时代画像；Mike Skinner 带着浓重伯明翰口音的平淡道白，为英国 Urban 音乐登上全球乐评舞台奠定了基石。"
+  },
+  {
+    "rank": 19,
+    "album": "Back to Black",
+    "artist": "Amy Winehouse",
+    "year": 2006,
+    "genre": "摩城灵魂乐 / 节奏蓝调 / 爵士流行",
+    "blurb": "携手 Mark Ronson 将 60 年代女子组合声效与摩城铜管完全复兴，Amy 沧桑真挚的嗓音与自毁倾向的歌词构成了最震撼人心的现代悲剧。"
+  },
+  {
+    "rank": 20,
+    "album": "Late Registration",
+    "artist": "Kanye West",
+    "year": 2005,
+    "genre": "管弦嘻哈 / 灵魂乐流行",
+    "blurb": "联手好莱坞电影配乐大师 Jon Brion，在嘻哈制作中加入精密的弦乐、定音鼓与管乐编制，大幅拉升了商业嘻哈音乐在学院派眼中的艺术上限。"
+  },
+  {
+    "rank": 21,
+    "album": "Whatever People Say I Am, That's What I'm Not",
+    "artist": "Arctic Monkeys",
+    "year": 2006,
+    "genre": "独立摇滚 / 后朋克 / 车库摇滚",
+    "blurb": "英国唱片史上首发销售最快的处女作；由 MySpace 社区孵化的第一代互联网神作，Alex Turner 以机关枪般的歌词精准捕捉了英格兰小镇的夜生活。"
+  },
+  {
+    "rank": 22,
+    "album": "Merriweather Post Pavilion",
+    "artist": "Animal Collective",
+    "year": 2009,
+    "genre": "迷幻流行 / 氛围合成器 / 新迷幻",
+    "blurb": "00 年代末独立乐界的“Pet Sounds”；由密集温暖的采样声墙、循环人声合唱构成的糖果色声音织体，标志着迷幻流行美学的新高峰。"
+  },
+  {
+    "rank": 23,
+    "album": "Sea Change",
+    "artist": "Beck",
+    "year": 2002,
+    "genre": "另类民谣 / 室内民谣 / 慢核心",
+    "blurb": "走出戏谑拼贴风，直面感情破裂的沉痛告白；Serge Gainsbourg 式的宏大弦乐（由其父 David Campbell 编曲）营造出深不见底的落寞氛围。"
+  },
+  {
+    "rank": 24,
+    "album": "The Marshall Mathers LP",
+    "artist": "Eminem",
+    "year": 2000,
+    "genre": "硬核嘻哈 / 恐怖核（Horrorcore）",
+    "blurb": "凭借骇人听闻的歌词技术、多重人格叙事与对美国名流社会的疯狂嘲弄，成为时代文化现象与全球流行乐史上最具破坏力的争议之作。"
+  },
+  {
+    "rank": 25,
+    "album": "You Forgot It in People",
+    "artist": "Broken Social Scene",
+    "year": 2002,
+    "genre": "独立摇滚 / 后摇滚 / 室内流行",
+    "blurb": "多伦多独立音乐社群的集体爆炸；十几位乐手交织的管乐、层层叠叠的电吉他墙，直接树立了 2000 年代北美“集体型独立大乐队（Indie Collective）”的标准形象。"
+  },
+  {
+    "rank": 26,
+    "album": "The Moon & Antarctica",
+    "artist": "Modest Mouse",
+    "year": 2000,
+    "genre": "独立摇滚 / 艺术摇滚 / 精神分裂式民谣",
+    "blurb": "乐队签约主流大厂牌后的首张作品，以寒冷、荒凉、关于宇宙虚无与死亡的哲学独白，构筑了独立摇滚史上最引人入胜的内省空间。"
+  },
+  {
+    "rank": 27,
+    "album": "Speakerboxxx/The Love Below",
+    "artist": "OutKast",
+    "year": 2003,
+    "genre": "南方说唱 / 新灵魂乐 / 放克流行",
+    "blurb": "双张专辑创下钻石唱片销量奇迹；Big Boi 坚守硬核南方街头，André 3000 则以《Hey Ya!》掀起跨界风暴，完美兼顾了艺术实验与大众商业。"
+  },
+  {
+    "rank": 28,
+    "album": "Vampire Weekend",
+    "artist": "Vampire Weekend",
+    "year": 2008,
+    "genre": "独立流行 / 非洲流行（Afropop） / 室内流行",
+    "blurb": "将常春藤学院派的古典大键琴、巴洛克室内乐与西非吉他吉他律动（Soukous）大胆杂糅，开启了后半年代轻盈明快的独立流行热潮。"
+  },
+  {
+    "rank": 29,
+    "album": "Dear Science",
+    "artist": "TV on the Radio",
+    "year": 2008,
+    "genre": "艺术摇滚 / 独立放克 / 后朋克",
+    "blurb": "兼具锐利政治反思与极度成熟的舞曲律动，大卫·西特克（Dave Sitek）的前卫制作将多重人声与噪音声响调和成了最具活力的后现代黑人摇滚。"
+  },
+  {
+    "rank": 30,
+    "album": "For Emma, Forever Ago",
+    "artist": "Bon Iver",
+    "year": 2007,
+    "genre": "独立民谣 / 慢核心 / 低保真",
+    "blurb": "贾斯汀·弗农（Justin Vernon）在威斯康星州风雪木屋中的独处神话；空灵的多层假声合唱（Falsetto）与木吉他回响，奠定了 21 世纪内省民谣的经典听感。"
+  },
+  {
+    "rank": 31,
+    "album": "Fleet Foxes",
+    "artist": "Fleet Foxes",
+    "year": 2008,
+    "genre": "巴洛克民谣 / 独立民谣 / 美式根源",
+    "blurb": "凭借教堂般神圣的五声部无伴奏人声和声与田园牧歌式的木吉他编配，凭一己之力在 00 年代末掀起了席卷欧美独立界的“70 年代西海岸民谣复兴”。"
+  },
+  {
+    "rank": 32,
+    "album": "Silent Shout",
+    "artist": "The Knife",
+    "year": 2006,
+    "genre": "暗潮合成器流行（Dark Synth-pop） / 科技舞曲",
+    "blurb": "瑞典姐弟组合的冷冽杰作；大量使用极端变调人声（Pitch-shifting）与阴森沉重的电子律动，在冰冷工业感与深层焦虑之间建立了全新的北欧电子美学。"
+  },
+  {
+    "rank": 33,
+    "album": "Return to Cookie Mountain",
+    "artist": "TV on the Radio",
+    "year": 2006,
+    "genre": "艺术摇滚 / 后朋克 / 实验灵魂乐",
+    "blurb": "制作人 Dave Sitek 打造的密集声音迷宫（David Bowie 亦献声助阵），将盯鞋摇滚的音墙、自由爵士铜管与福音合唱熔于一炉，被誉为黑人另类摇滚的里程碑。"
+  },
+  {
+    "rank": 34,
+    "album": "Untrue",
+    "artist": "Burial",
+    "year": 2007,
+    "genre": "Dubstep / 英国车库舞曲（UK Garage） / 环境电子",
+    "blurb": "伦敦地下电音的封神之作；采样自老电影与游戏的沙沙黑胶底噪、幽灵般的 R&B 失真女声切片与错位碎拍，勾勒出南伦敦雨夜的极致孤独感。"
+  },
+  {
+    "rank": 35,
+    "album": "Person Pitch",
+    "artist": "Panda Bear",
+    "year": 2007,
+    "genre": "采样拼贴（Sampledelia） / 迷幻流行 / 冲浪摇滚",
+    "blurb": "Animal Collective 成员 Noah Lennox 的个人巅峰；仅用两台 Roland SP-303 采样器，将 The Beach Boys 式的阳光和声转化为无穷循环、催眠感极强的现代电子万花筒。"
+  },
+  {
+    "rank": 36,
+    "album": "Yoshimi Battles the Pink Robots",
+    "artist": "The Flaming Lips",
+    "year": 2002,
+    "genre": "新迷幻摇滚（Neo-Psychedelia） / 太空摇滚",
+    "blurb": "用充满童趣的科幻概念包裹关于衰老与死亡的严肃哲思；庞大的交响合成器与碎裂电子节拍结合，贡献了《Do You Realize??》这首年代级催泪圣歌。"
+  },
+  {
+    "rank": 37,
+    "album": "Since I Left You",
+    "artist": "The Avalanches",
+    "year": 2000,
+    "genre": "采样拼贴（Plunderphonics） / 舞曲浩室",
+    "blurb": "动用超过 3,500 个黑胶碎片的听觉奇迹；将原本毫无关联的流行、爵士、港片对白与迪斯科拼接成一场无缝衔接的环游世界假想旅行。"
+  },
+  {
+    "rank": 38,
+    "album": "Stories from the City, Stories from the Sea",
+    "artist": "PJ Harvey",
+    "year": 2000,
+    "genre": "另类摇滚 / 独立摇滚",
+    "blurb": "一改 90 年代粗粝阴暗的朋克底色，以纽约都市为背景，用饱满昂扬的旋律、极具穿透力的吉他扫弦（及与 Thom Yorke 的对唱）交出了生涯最主流也最耀眼的答卷。"
+  },
+  {
+    "rank": 39,
+    "album": "Franz Ferdinand",
+    "artist": "Franz Ferdinand",
+    "year": 2004,
+    "genre": "舞曲朋克（Dance-punk） / 后朋克复兴",
+    "blurb": "以一句“写出让女孩们跳起舞来的音乐”为宣言；用棱角分明的切分吉他 Riff 和干脆利落的迪斯科踩镲，把英国独立摇滚彻底拉进了夜店舞池。"
+  },
+  {
+    "rank": 40,
+    "album": "Ys",
+    "artist": "Joanna Newsom",
+    "year": 2006,
+    "genre": "前卫民谣（Freak Folk） / 室内管弦乐",
+    "blurb": "全长 55 分钟仅含 5 首曲目；Newsom 极具辨识度的竖琴弹奏与中世纪吟游诗人般的复杂叙事，在传奇配器师 Van Dyke Parks 的宏大管弦加持下成为学院派神作。"
+  },
+  {
+    "rank": 41,
+    "album": "Supreme Clientele",
+    "artist": "Ghostface Killah",
+    "year": 2000,
+    "genre": "硬核东岸嘻哈",
+    "blurb": "Wu-Tang Clan 黄金时代在千禧年的延续；RZA 极具颗粒感的灵魂乐采样与 Ghostface 意识流般天马行空的俚语修辞，奠定了 Kanye West 等后辈的采样美学基础。"
+  },
+  {
+    "rank": 42,
+    "album": "Love and Theft",
+    "artist": "Bob Dylan",
+    "year": 2001,
+    "genre": "美式根源摇滚（Americana） / 民谣摇滚 / 西部摇摆",
+    "blurb": "同样发行于 2001 年 9 月 11 日；60 岁的迪伦化身美国音乐史的游吟考古学家，在布鲁斯、乡村与战前爵士乐中自由穿梭，开启了晚年三部曲的辉煌文艺复兴。"
+  },
+  {
+    "rank": 43,
+    "album": "Tha Carter III",
+    "artist": "Lil Wayne",
+    "year": 2008,
+    "genre": "南方嘻哈 / 流行说唱",
+    "blurb": "首周百万销量的商业巨兽，也是 00 年代末流媒体与 Mixtape 时代的加冕礼；Wayne 怪诞狡黠的自动调音（Auto-Tune）与高频双关语改写了此后十年的说唱范式。"
+  },
+  {
+    "rank": 44,
+    "album": "Voodoo",
+    "artist": "D'Angelo",
+    "year": 2000,
+    "genre": "新灵魂乐（Neo-Soul） / 迷幻放克",
+    "blurb": "在传奇录音室 Electric Lady 磨砺出的节奏杰作；鼓手 Questlove 故意滞后半拍的“醉酒律动（Drunken Groove）”与极度性感的模拟合成器，定义了 Neo-Soul 的天花板。"
+  },
+  {
+    "rank": 45,
+    "album": "figure 8",
+    "artist": "Elliott Smith",
+    "year": 2000,
+    "genre": "独立流行 / 巴洛克流行 / 唱作人民谣",
+    "blurb": "传奇唱作人生前完成的最后一张录音室专辑；在 Abbey Road 录音室借用披头士式的绚烂钢琴与弦乐多层叠录，遮掩不住内核中深沉的抑郁与宿命感。"
+  },
+  {
+    "rank": 46,
+    "album": "Kill the Moonlight",
+    "artist": "Spoon",
+    "year": 2002,
+    "genre": "独立摇滚 / 艺术朋克",
+    "blurb": "这支被 Metacritic 评为“年代最佳艺人”的乐队最具代表性的作品；剥离一切多余的吉他独奏，仅靠富有弹性的钢琴和鼓点留白（Negative Space），展示了极简摇滚的教科书级制作。"
+  },
+  {
+    "rank": 47,
+    "album": "All Hour Cymbals",
+    "artist": "Yeasayer",
+    "year": 2007,
+    "genre": "实验流行 / 新迷幻 / 世界音乐融合",
+    "blurb": "布鲁克林实验音乐场景的代表作；将中东、非洲部落律动与末世论式的福音合唱、迷幻合成器融合，开启了 00 年代末独立乐坛的“跨文化采样热”。"
+  },
+  {
+    "rank": 48,
+    "album": "Ga Ga Ga Ga Ga",
+    "artist": "Spoon",
+    "year": 2007,
+    "genre": "独立摇滚 / 独立流行",
+    "blurb": "Spoon 商业与乐评双丰收的成熟期大作；在冷峻的极简基底上加入了灵魂乐铜管（如《The Underdog》）与黑胶模拟温暖感，连续第四张作品锁定 Metascore 84+ 的高分。"
+  },
+  {
+    "rank": 49,
+    "album": "Oracular Spectacular",
+    "artist": "MGMT",
+    "year": 2007,
+    "genre": "迷幻流行 / 合成器流行（Synth-pop）",
+    "blurb": "原本带有戏谑讽刺意味的大学宿舍实验，却凭借《Time to Pretend》和《Kids》无与伦比的洗脑合成器 Hook，意外成为定义了千禧一代青春记忆的独立电子圣经。"
+  },
+  {
+    "rank": 50,
+    "album": "Amnesiac",
+    "artist": "Radiohead",
+    "year": 2001,
+    "genre": "实验摇滚 / 电子爵士 / 艺术摇滚",
+    "blurb": "与《Kid A》录制于同一时期的“孪生暗面”；相比前作的宏大冰冷，《Amnesiac》引入了新奥尔良葬礼爵士管乐与更碎裂诡谲的实验声响，使 Radiohead 在前 50 名中独占三席。"
+  }
+]

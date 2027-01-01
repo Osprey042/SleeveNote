@@ -1,0 +1,1508 @@
+using System.Collections.Concurrent;
+using System.Globalization;
+using System.IO;
+using System.Net;
+using System.Net.Http;
+using System.Text.Json;
+using System.Text.RegularExpressions;
+using AppleMusicCompanion.Models;
+
+namespace AppleMusicCompanion.Services;
+
+public sealed class StreamingAndHddService : IDisposable
+{
+    private readonly HttpClient _http;
+    private readonly string _diskCachePath;
+    private readonly object _diskLock = new();
+    private readonly Dictionary<string, string> _artistIdByNorm = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, string> _artistIdByCompact = new(StringComparer.Ordinal);
+
+    private readonly ConcurrentDictionary<string, CachedArtistId> _extArtistIdCache = new(StringComparer.Ordinal);
+    private readonly ConcurrentDictionary<string, KworbArtistCache> _kworbCache = new(StringComparer.Ordinal);
+    private readonly ConcurrentDictionary<string, CachedUkSingles> _ukSinglesCache = new(StringComparer.Ordinal);
+    private readonly ConcurrentDictionary<string, CachedSpotifyDaily> _spotifyDailyCache = new(StringComparer.Ordinal);
+
+    private readonly SemaphoreSlim _hddLock = new(1, 1);
+    private HddChartsCache? _hddCache;
+
+    private static readonly TimeSpan KworbTtl = TimeSpan.FromHours(12);
+    private static readonly TimeSpan HddTtl = TimeSpan.FromHours(4);
+    private static readonly TimeSpan TrackChartHitTtl = TimeSpan.FromHours(24);
+    private static readonly TimeSpan TrackChartMissTtl = TimeSpan.FromHours(2);
+    private static readonly TimeSpan ExtArtistTtl = TimeSpan.FromDays(7);
+    private static readonly TimeSpan ExtArtistMissTtl = TimeSpan.FromMinutes(20);
+    private const int CurrentDiskCacheVersion = 3;
+
+    private sealed class KworbArtistItem
+    {
+        public string? Id { get; set; }
+        public string? Name { get; set; }
+    }
+
+    private sealed record CachedArtistId(string? ArtistId, DateTimeOffset ExpiresAt);
+    private sealed record KworbEntry(string Title, string NormRaw, string NormClean, string CompactClean, string[] Tokens, long Streams, long Daily, string? TrackId = null);
+    private sealed record KworbArtistCache(string ArtistId, List<KworbEntry> Albums, List<KworbEntry> Songs, DateTimeOffset FetchedAt);
+    private sealed record CachedUkSingles(UkSinglesChartRun? Run, DateTimeOffset ExpiresAt);
+    private sealed record CachedSpotifyDaily(SpotifyDailyChartRun? Run, DateTimeOffset ExpiresAt);
+
+    public sealed record HddWeeklyRow(string NormArtist, string NormAlbum, string CompactArtist, string CompactAlbum, HddWeeklyMetrics Metrics);
+    public sealed record HddYtdRow(string NormArtist, string NormAlbum, string CompactArtist, string CompactAlbum, HddYtdMetrics Metrics);
+    private sealed record HddChartsCache(List<HddWeeklyRow> Weekly, List<HddYtdRow> Ytd, string? WeeklyDate, string? YtdDate, DateTimeOffset FetchedAt);
+
+    private sealed class DiskCachePayload
+    {
+        public int Version { get; set; } = CurrentDiskCacheVersion;
+        public Dictionary<string, CachedArtistId> ExtArtistIds { get; set; } = new();
+        public Dictionary<string, KworbArtistCache> Kworb { get; set; } = new();
+        public Dictionary<string, CachedUkSingles> UkSingles { get; set; } = new();
+        public Dictionary<string, CachedSpotifyDaily> SpotifyDaily { get; set; } = new();
+        public HddChartsCache? Hdd { get; set; }
+    }
+
+    public StreamingAndHddService()
+    {
+        var handler = new HttpClientHandler
+        {
+            AllowAutoRedirect = true,
+            AutomaticDecompression = DecompressionMethods.GZip | DecompressionMethods.Deflate
+        };
+        _http = new HttpClient(handler)
+        {
+            Timeout = TimeSpan.FromSeconds(18)
+        };
+        _http.DefaultRequestHeaders.TryAddWithoutValidation(
+            "User-Agent",
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36");
+
+        var dataDir = Path.Combine(
+            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+            "AppleMusicCompanion");
+        Directory.CreateDirectory(dataDir);
+        _diskCachePath = Path.Combine(dataDir, "live_metrics_cache.json");
+
+        LoadKworbArtistsIndex();
+        LoadDiskCache();
+    }
+
+    public int LoadedArtistsCount => _artistIdByNorm.Count;
+
+    private void LoadKworbArtistsIndex()
+    {
+        try
+        {
+            var path = Path.Combine(AppContext.BaseDirectory, "Data", "kworb_spotify_artists.json");
+            if (!File.Exists(path)) return;
+            var json = File.ReadAllText(path);
+            var items = JsonSerializer.Deserialize<List<KworbArtistItem>>(json, new JsonSerializerOptions
+            {
+                PropertyNameCaseInsensitive = true
+            });
+            if (items == null) return;
+
+            foreach (var it in items)
+            {
+                if (string.IsNullOrWhiteSpace(it.Id) || string.IsNullOrWhiteSpace(it.Name)) continue;
+                var norm = MetadataCleaner.NormalizeForMatch(it.Name);
+                if (string.IsNullOrEmpty(norm)) continue;
+                _artistIdByNorm.TryAdd(norm, it.Id);
+                var compact = norm.Replace(" ", "");
+                if (!string.IsNullOrEmpty(compact))
+                    _artistIdByCompact.TryAdd(compact, it.Id);
+            }
+        }
+        catch (Exception ex)
+        {
+            System.Diagnostics.Debug.WriteLine($"[StreamingHdd] Failed to load kworb artist index: {ex.Message}");
+        }
+    }
+
+    private void LoadDiskCache()
+    {
+        try
+        {
+            if (!File.Exists(_diskCachePath)) return;
+            var json = File.ReadAllText(_diskCachePath);
+            var payload = JsonSerializer.Deserialize<DiskCachePayload>(json);
+            if (payload == null) return;
+
+            var now = DateTimeOffset.UtcNow;
+            bool isCurrentVersion = payload.Version >= CurrentDiskCacheVersion;
+            foreach (var kv in payload.ExtArtistIds)
+            {
+                // Never load poisoned negative artist ID misses from disk
+                if (!string.IsNullOrWhiteSpace(kv.Value.ArtistId) && kv.Value.ExpiresAt > now)
+                    _extArtistIdCache[kv.Key] = kv.Value;
+            }
+            foreach (var kv in payload.Kworb)
+            {
+                if (now - kv.Value.FetchedAt < KworbTtl)
+                    _kworbCache[kv.Key] = kv.Value;
+            }
+            if (payload.UkSingles != null)
+            {
+                foreach (var kv in payload.UkSingles)
+                {
+                    // v3: drop older UK runs (originals could have been matched to "(Taylor's Version)" re-recording pages)
+                    if (kv.Value.ExpiresAt > now && isCurrentVersion)
+                        _ukSinglesCache[kv.Key] = kv.Value;
+                }
+            }
+            if (payload.SpotifyDaily != null)
+            {
+                foreach (var kv in payload.SpotifyDaily)
+                {
+                    // Drop old v1 SpotifyDaily entries (fixes truncated daily/null runs like Levitating & Blinding Lights)
+                    if (isCurrentVersion && kv.Value.Run != null && kv.Value.ExpiresAt > now)
+                        _spotifyDailyCache[kv.Key] = kv.Value;
+                }
+            }
+            if (payload.Hdd != null && now - payload.Hdd.FetchedAt < HddTtl)
+            {
+                _hddCache = payload.Hdd;
+            }
+        }
+        catch (Exception ex)
+        {
+            System.Diagnostics.Debug.WriteLine($"[StreamingHdd] Disk cache load skipped: {ex.Message}");
+        }
+    }
+
+    private void SaveDiskCacheSafe()
+    {
+        Task.Run(() =>
+        {
+            lock (_diskLock)
+            {
+                try
+                {
+                    var now = DateTimeOffset.UtcNow;
+                    var payload = new DiskCachePayload
+                    {
+                        Version = CurrentDiskCacheVersion,
+                        ExtArtistIds = _extArtistIdCache
+                            .Where(kv => !string.IsNullOrWhiteSpace(kv.Value.ArtistId) && kv.Value.ExpiresAt > now)
+                            .ToDictionary(kv => kv.Key, kv => kv.Value),
+                        Kworb = _kworbCache
+                            .Where(kv => now - kv.Value.FetchedAt < KworbTtl)
+                            .ToDictionary(kv => kv.Key, kv => kv.Value),
+                        UkSingles = _ukSinglesCache
+                            .Where(kv => kv.Value.ExpiresAt > now)
+                            .ToDictionary(kv => kv.Key, kv => kv.Value),
+                        SpotifyDaily = _spotifyDailyCache
+                            .Where(kv => kv.Value.Run != null && kv.Value.ExpiresAt > now)
+                            .ToDictionary(kv => kv.Key, kv => kv.Value),
+                        Hdd = _hddCache != null && now - _hddCache.FetchedAt < HddTtl ? _hddCache : null
+                    };
+                    var json = JsonSerializer.Serialize(payload);
+                    File.WriteAllText(_diskCachePath, json);
+                }
+                catch { }
+            }
+        });
+    }
+
+    public void ClearNegativeCaches()
+    {
+        foreach (var kv in _extArtistIdCache.ToArray())
+        {
+            if (string.IsNullOrWhiteSpace(kv.Value.ArtistId))
+                _extArtistIdCache.TryRemove(kv.Key, out _);
+        }
+        foreach (var kv in _spotifyDailyCache.ToArray())
+        {
+            if (kv.Value.Run == null)
+                _spotifyDailyCache.TryRemove(kv.Key, out _);
+        }
+        foreach (var kv in _ukSinglesCache.ToArray())
+        {
+            if (kv.Value.Run == null)
+                _ukSinglesCache.TryRemove(kv.Key, out _);
+        }
+    }
+
+    public string? FindArtistIdOffline(string artist)
+    {
+        var primary = MetadataCleaner.ExtractPrimaryArtist(artist);
+        var norm = MetadataCleaner.NormalizeForMatch(primary);
+        if (string.IsNullOrEmpty(norm)) return null;
+        if (_artistIdByNorm.TryGetValue(norm, out var id)) return id;
+        var compact = norm.Replace(" ", "");
+        if (!string.IsNullOrEmpty(compact) && _artistIdByCompact.TryGetValue(compact, out var cid)) return cid;
+        return null;
+    }
+
+    /// <summary>
+    /// Fast 0ms synchronous cache lookup for instant updates on cold start & track switches.
+    /// </summary>
+    public LiveCommercialMetrics? TryLookupCached(string artist, string album, string track, string? wikiTitle = null, string? knownSpotifyTrackId = null)
+    {
+        var artistId = FindArtistIdOffline(artist);
+        if (artistId == null)
+        {
+            var normArtist = MetadataCleaner.NormalizeForMatch(MetadataCleaner.ExtractPrimaryArtist(artist));
+            if (_extArtistIdCache.TryGetValue(normArtist, out var hit) && hit.ExpiresAt > DateTimeOffset.UtcNow)
+                artistId = hit.ArtistId;
+        }
+
+        SpotifyStreamMetrics? spotify = null;
+        if (!string.IsNullOrEmpty(artistId)
+            && _kworbCache.TryGetValue(artistId, out var kCache)
+            && DateTimeOffset.UtcNow - kCache.FetchedAt < KworbTtl)
+        {
+            spotify = BuildSpotifyMetrics(kCache, album, track, wikiTitle);
+        }
+
+        HddWeeklyMetrics? hddW = null;
+        HddYtdMetrics? hddY = null;
+        var hc = _hddCache;
+        if (hc != null && DateTimeOffset.UtcNow - hc.FetchedAt < HddTtl)
+        {
+            hddW = FindHddWeekly(hc.Weekly, artist, album, wikiTitle);
+            hddY = FindHddYtd(hc.Ytd, artist, album, wikiTitle);
+        }
+
+        var trackKey = MetadataCleaner.BuildTrackKey(artist, track);
+        UkSinglesChartRun? ukRun = null;
+        if (!string.IsNullOrWhiteSpace(trackKey)
+            && _ukSinglesCache.TryGetValue(trackKey, out var ukHit)
+            && ukHit.ExpiresAt > DateTimeOffset.UtcNow)
+        {
+            ukRun = ukHit.Run;
+        }
+
+        var effectiveTrackId = !string.IsNullOrWhiteSpace(knownSpotifyTrackId) ? knownSpotifyTrackId : spotify?.TrackId;
+        SpotifyDailyChartRun? spoDailyRun = null;
+        if (!string.IsNullOrWhiteSpace(effectiveTrackId)
+            && _spotifyDailyCache.TryGetValue(effectiveTrackId, out var sdHit)
+            && sdHit.ExpiresAt > DateTimeOffset.UtcNow)
+        {
+            spoDailyRun = sdHit.Run;
+        }
+
+        if (spotify == null && hddW == null && hddY == null && ukRun == null && spoDailyRun == null) return null;
+
+        return new LiveCommercialMetrics
+        {
+            AlbumKey = MetadataCleaner.BuildAlbumKey(artist, album),
+            TrackKey = trackKey,
+            Spotify = spotify,
+            HddWeekly = hddW,
+            HddYtd = hddY,
+            UkSinglesRun = ukRun,
+            SpotifyDailyRun = spoDailyRun
+        };
+    }
+
+    public bool HasCachedTrackCharts(string artist, string track, string? knownSpotifyTrackId = null)
+    {
+        var now = DateTimeOffset.UtcNow;
+        var trackKey = MetadataCleaner.BuildTrackKey(artist, track);
+        bool ukCached = string.IsNullOrWhiteSpace(track)
+            || (_ukSinglesCache.TryGetValue(trackKey, out var uk) && uk.ExpiresAt > now);
+        bool sdCached = string.IsNullOrWhiteSpace(knownSpotifyTrackId)
+            || (_spotifyDailyCache.TryGetValue(knownSpotifyTrackId, out var sd) && sd.ExpiresAt > now);
+        return ukCached && sdCached;
+    }
+
+    public async Task<LiveCommercialMetrics?> FetchAsync(
+        string artist,
+        string album,
+        string track,
+        string? wikiTitle = null,
+        string? knownSpotifyTrackId = null,
+        CancellationToken ct = default)
+    {
+        if (string.IsNullOrWhiteSpace(artist)) return null;
+
+        var kworbTask = FetchSpotifySafeAsync(artist, album, track, wikiTitle, ct);
+        var hddTask = EnsureHddChartsSafeAsync(ct);
+        var ukTask = !string.IsNullOrWhiteSpace(track)
+            ? FetchUkSinglesSafeAsync(artist, track, ct)
+            : Task.FromResult<UkSinglesChartRun?>(null);
+        var knownDailyTask = !string.IsNullOrWhiteSpace(knownSpotifyTrackId)
+            ? FetchSpotifyDailyRunSafeAsync(knownSpotifyTrackId, ct)
+            : Task.FromResult<SpotifyDailyChartRun?>(null);
+
+        await Task.WhenAll(kworbTask, hddTask, ukTask, knownDailyTask);
+
+        var spotify = kworbTask.Result;
+        var hdd = hddTask.Result;
+        var ukRun = ukTask.Result;
+        var spoDailyRun = knownDailyTask.Result;
+
+        if (spoDailyRun == null
+            && string.IsNullOrWhiteSpace(knownSpotifyTrackId)
+            && !string.IsNullOrWhiteSpace(spotify?.TrackId))
+        {
+            spoDailyRun = await FetchSpotifyDailyRunSafeAsync(spotify.TrackId, ct);
+        }
+
+        HddWeeklyMetrics? hddW = hdd != null ? FindHddWeekly(hdd.Weekly, artist, album, wikiTitle) : null;
+        HddYtdMetrics? hddY = hdd != null ? FindHddYtd(hdd.Ytd, artist, album, wikiTitle) : null;
+
+        if (spotify == null && hddW == null && hddY == null && ukRun == null && spoDailyRun == null) return null;
+
+        return new LiveCommercialMetrics
+        {
+            AlbumKey = MetadataCleaner.BuildAlbumKey(artist, album),
+            TrackKey = MetadataCleaner.BuildTrackKey(artist, track),
+            Spotify = spotify,
+            HddWeekly = hddW,
+            HddYtd = hddY,
+            UkSinglesRun = ukRun,
+            SpotifyDailyRun = spoDailyRun
+        };
+    }
+
+    public async Task<(int WeeklyCount, int YtdCount, string? WeeklyDate, string? YtdDate)> GetHddStatusAsync(CancellationToken ct = default)
+    {
+        var hc = await EnsureHddChartsSafeAsync(ct);
+        if (hc == null) return (0, 0, null, null);
+        return (hc.Weekly.Count, hc.Ytd.Count, hc.WeeklyDate, hc.YtdDate);
+    }
+
+    private async Task<SpotifyStreamMetrics?> FetchSpotifySafeAsync(
+        string artist,
+        string album,
+        string track,
+        string? wikiTitle,
+        CancellationToken ct)
+    {
+        try
+        {
+            var artistId = FindArtistIdOffline(artist)
+                ?? await ResolveSpotifyArtistIdViaWikidataAsync(artist, ct)
+                ?? await ResolveSpotifyArtistIdViaWikipediaAsync(artist, ct)
+                ?? await ResolveSpotifyArtistIdViaMusicBrainzAsync(artist, ct);
+            if (string.IsNullOrWhiteSpace(artistId)) return null;
+
+            if (!_kworbCache.TryGetValue(artistId, out var cached) || DateTimeOffset.UtcNow - cached.FetchedAt >= KworbTtl)
+            {
+                var albUrl = $"https://kworb.net/spotify/artist/{artistId}_albums.html";
+                var songUrl = $"https://kworb.net/spotify/artist/{artistId}_songs.html";
+
+                var albTask = FetchStringOrNullAsync(albUrl, ct);
+                var songTask = FetchStringOrNullAsync(songUrl, ct);
+                await Task.WhenAll(albTask, songTask);
+
+                var albEntries = !string.IsNullOrEmpty(albTask.Result) ? ParseKworbTable(albTask.Result, isSong: false) : new List<KworbEntry>();
+                var songEntries = !string.IsNullOrEmpty(songTask.Result) ? ParseKworbTable(songTask.Result, isSong: true) : new List<KworbEntry>();
+
+                if (albEntries.Count == 0 && songEntries.Count == 0)
+                    return null;
+
+                cached = new KworbArtistCache(artistId, albEntries, songEntries, DateTimeOffset.UtcNow);
+                _kworbCache[artistId] = cached;
+                SaveDiskCacheSafe();
+            }
+
+            return BuildSpotifyMetrics(cached, album, track, wikiTitle);
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
+        catch (Exception ex)
+        {
+            AppLogger.Warn("StreamingHdd", $"Kworb fetch failed for '{artist}': {ex.Message}");
+            return null;
+        }
+    }
+
+    /// <summary>
+    /// Fast Wikidata P1902 (Spotify artist ID) lookup for artists outside Kworb Top 3,000 (e.g. Fiona Apple, Portishead).
+    /// </summary>
+    private async Task<string?> ResolveSpotifyArtistIdViaWikidataAsync(string artist, CancellationToken ct)
+    {
+        var primary = MetadataCleaner.ExtractPrimaryArtist(artist);
+        var norm = MetadataCleaner.NormalizeForMatch(primary);
+        if (string.IsNullOrEmpty(norm)) return null;
+
+        if (_extArtistIdCache.TryGetValue(norm, out var existing) && existing.ExpiresAt > DateTimeOffset.UtcNow)
+            return existing.ArtistId;
+
+        string? foundId = null;
+        try
+        {
+            using var wdCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            wdCts.CancelAfter(8500);
+
+            var searchUrl = $"https://www.wikidata.org/w/api.php?action=wbsearchentities&search={Uri.EscapeDataString(primary)}&language=en&limit=8&format=json";
+            using var req = new HttpRequestMessage(HttpMethod.Get, searchUrl);
+            req.Headers.UserAgent.ParseAdd(AppLogger.HttpUserAgent);
+            using var resp = await _http.SendAsync(req, wdCts.Token);
+            if (!resp.IsSuccessStatusCode) return null;
+
+            using var stream = await resp.Content.ReadAsStreamAsync(wdCts.Token);
+            using var doc = await JsonDocument.ParseAsync(stream, cancellationToken: wdCts.Token);
+            if (!doc.RootElement.TryGetProperty("search", out var arr) || arr.ValueKind != JsonValueKind.Array)
+                return null;
+
+            var candidateIds = new List<string>();
+            foreach (var hit in arr.EnumerateArray())
+            {
+                var qid = hit.TryGetProperty("id", out var idEl) ? idEl.GetString() : null;
+                var label = hit.TryGetProperty("label", out var lEl) ? lEl.GetString() ?? "" : "";
+                var desc = hit.TryGetProperty("description", out var dEl) ? dEl.GetString() ?? "" : "";
+                if (string.IsNullOrWhiteSpace(qid)) continue;
+
+                bool labelMatch = MetadataCleaner.NormalizeForMatch(label) == norm;
+                bool musicDesc = Regex.IsMatch(desc, @"\b(?:singer|musician|band|rapper|composer|songwriter|record producer|musical|music group|music project|solo project|project|duo|trio|quartet|dj|hip.?hop|rock|pop|indie|folk|electronic|metal|jazz|punk|artist|vocalist|performer|ensemble|act)\b", RegexOptions.IgnoreCase);
+                if (musicDesc && labelMatch) candidateIds.Insert(0, qid);
+                else if (musicDesc || labelMatch) candidateIds.Add(qid);
+            }
+
+            if (candidateIds.Count > 0)
+            {
+                var idsParam = string.Join('|', candidateIds.Take(6));
+                var entUrl = $"https://www.wikidata.org/w/api.php?action=wbgetentities&ids={Uri.EscapeDataString(idsParam)}&props=claims&format=json";
+                using var entReq = new HttpRequestMessage(HttpMethod.Get, entUrl);
+                entReq.Headers.UserAgent.ParseAdd(AppLogger.HttpUserAgent);
+                using var entResp = await _http.SendAsync(entReq, wdCts.Token);
+                if (entResp.IsSuccessStatusCode)
+                {
+                    using var entStream = await entResp.Content.ReadAsStreamAsync(wdCts.Token);
+                    using var entDoc = await JsonDocument.ParseAsync(entStream, cancellationToken: wdCts.Token);
+                    if (entDoc.RootElement.TryGetProperty("entities", out var ents))
+                    {
+                        foreach (var qid in candidateIds.Take(6))
+                        {
+                            if (!ents.TryGetProperty(qid, out var eObj)
+                                || !eObj.TryGetProperty("claims", out var claims)
+                                || !claims.TryGetProperty("P1902", out var p1902)
+                                || p1902.ValueKind != JsonValueKind.Array
+                                || p1902.GetArrayLength() == 0)
+                            {
+                                continue;
+                            }
+
+                            if (p1902[0].TryGetProperty("mainsnak", out var ms)
+                                && ms.TryGetProperty("datavalue", out var dv)
+                                && dv.TryGetProperty("value", out var vEl))
+                            {
+                                var val = vEl.GetString();
+                                if (!string.IsNullOrWhiteSpace(val))
+                                {
+                                    foundId = val.Trim();
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
+        catch { }
+
+        if (!string.IsNullOrWhiteSpace(foundId))
+        {
+            _extArtistIdCache[norm] = new CachedArtistId(foundId, DateTimeOffset.UtcNow.Add(ExtArtistTtl));
+            SaveDiskCacheSafe();
+        }
+        return foundId;
+    }
+
+    /// <summary>
+    /// Wikipedia English -> Wikidata QID (wikibase_item) -> P1902 fallback for indie/niche artists
+    /// whose Wikidata wbsearchentities result ranks an album or unrelated entity first (e.g. Mount Eerie).
+    /// </summary>
+    private async Task<string?> ResolveSpotifyArtistIdViaWikipediaAsync(string artist, CancellationToken ct)
+    {
+        var primary = MetadataCleaner.ExtractPrimaryArtist(artist);
+        var norm = MetadataCleaner.NormalizeForMatch(primary);
+        if (string.IsNullOrEmpty(norm)) return null;
+
+        if (_extArtistIdCache.TryGetValue(norm, out var existing) && existing.ExpiresAt > DateTimeOffset.UtcNow)
+            return existing.ArtistId;
+
+        string? foundId = null;
+        try
+        {
+            using var wpCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            wpCts.CancelAfter(7000);
+
+            var titles = string.Join('|', new[] { primary, $"{primary} (band)", $"{primary} (musician)" });
+            var wpUrl = $"https://en.wikipedia.org/w/api.php?action=query&titles={Uri.EscapeDataString(titles)}&redirects=1&prop=pageprops&ppprop=wikibase_item&format=json";
+            using var req = new HttpRequestMessage(HttpMethod.Get, wpUrl);
+            req.Headers.UserAgent.ParseAdd(AppLogger.HttpUserAgent);
+            using var resp = await _http.SendAsync(req, wpCts.Token);
+            if (!resp.IsSuccessStatusCode) return null;
+
+            using var stream = await resp.Content.ReadAsStreamAsync(wpCts.Token);
+            using var doc = await JsonDocument.ParseAsync(stream, cancellationToken: wpCts.Token);
+            var qids = new List<string>();
+            if (doc.RootElement.TryGetProperty("query", out var qObj) && qObj.TryGetProperty("pages", out var pages))
+            {
+                foreach (var prop in pages.EnumerateObject())
+                {
+                    if (prop.Value.TryGetProperty("pageprops", out var pp)
+                        && pp.TryGetProperty("wikibase_item", out var qEl))
+                    {
+                        var qid = qEl.GetString();
+                        if (!string.IsNullOrWhiteSpace(qid) && !qids.Contains(qid))
+                            qids.Add(qid);
+                    }
+                }
+            }
+
+            if (qids.Count > 0)
+            {
+                var entUrl = $"https://www.wikidata.org/w/api.php?action=wbgetentities&ids={Uri.EscapeDataString(string.Join('|', qids))}&props=claims&format=json";
+                using var entReq = new HttpRequestMessage(HttpMethod.Get, entUrl);
+                entReq.Headers.UserAgent.ParseAdd(AppLogger.HttpUserAgent);
+                using var entResp = await _http.SendAsync(entReq, wpCts.Token);
+                if (entResp.IsSuccessStatusCode)
+                {
+                    using var entStream = await entResp.Content.ReadAsStreamAsync(wpCts.Token);
+                    using var entDoc = await JsonDocument.ParseAsync(entStream, cancellationToken: wpCts.Token);
+                    if (entDoc.RootElement.TryGetProperty("entities", out var ents))
+                    {
+                        foreach (var qid in qids)
+                        {
+                            if (!ents.TryGetProperty(qid, out var eObj)
+                                || !eObj.TryGetProperty("claims", out var claims)
+                                || !claims.TryGetProperty("P1902", out var p1902)
+                                || p1902.ValueKind != JsonValueKind.Array
+                                || p1902.GetArrayLength() == 0)
+                                continue;
+
+                            if (p1902[0].TryGetProperty("mainsnak", out var ms)
+                                && ms.TryGetProperty("datavalue", out var dv)
+                                && dv.TryGetProperty("value", out var vEl))
+                            {
+                                var val = vEl.GetString();
+                                if (!string.IsNullOrWhiteSpace(val))
+                                {
+                                    foundId = val.Trim();
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
+        catch { }
+
+        if (!string.IsNullOrWhiteSpace(foundId))
+        {
+            _extArtistIdCache[norm] = new CachedArtistId(foundId, DateTimeOffset.UtcNow.Add(ExtArtistTtl));
+            SaveDiskCacheSafe();
+        }
+        return foundId;
+    }
+
+    private async Task<string?> ResolveSpotifyArtistIdViaMusicBrainzAsync(string artist, CancellationToken ct)
+    {
+        var primary = MetadataCleaner.ExtractPrimaryArtist(artist);
+        var norm = MetadataCleaner.NormalizeForMatch(primary);
+        if (string.IsNullOrEmpty(norm)) return null;
+
+        if (_extArtistIdCache.TryGetValue(norm, out var existing) && existing.ExpiresAt > DateTimeOffset.UtcNow)
+            return existing.ArtistId;
+
+        string? foundId = null;
+        bool authoritativeMiss = false;
+        try
+        {
+            using var mbCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            mbCts.CancelAfter(9000);
+            var url = $"https://musicbrainz.org/ws/2/artist?query={Uri.EscapeDataString($"artist:\"{primary.Replace("\"", "")}\"")}&limit=3&fmt=json";
+            using var req = new HttpRequestMessage(HttpMethod.Get, url);
+            req.Headers.UserAgent.ParseAdd(AppLogger.HttpUserAgent);
+            using var resp = await _http.SendAsync(req, mbCts.Token);
+            if (!resp.IsSuccessStatusCode) return null;
+
+            using var stream = await resp.Content.ReadAsStreamAsync(mbCts.Token);
+            using var doc = await JsonDocument.ParseAsync(stream, cancellationToken: mbCts.Token);
+            if (doc.RootElement.TryGetProperty("artists", out var arr) && arr.ValueKind == JsonValueKind.Array)
+            {
+                string? mbid = null;
+                foreach (var a in arr.EnumerateArray())
+                {
+                    var name = a.TryGetProperty("name", out var nEl) ? nEl.GetString() ?? "" : "";
+                    if (MetadataCleaner.NormalizeForMatch(name) == norm)
+                    {
+                        mbid = a.TryGetProperty("id", out var idEl) ? idEl.GetString() : null;
+                        break;
+                    }
+                }
+                if (!string.IsNullOrWhiteSpace(mbid))
+                {
+                    await Task.Delay(1050, mbCts.Token);
+                    var relUrl = $"https://musicbrainz.org/ws/2/artist/{mbid}?inc=url-rels&fmt=json";
+                    using var relReq = new HttpRequestMessage(HttpMethod.Get, relUrl);
+                    relReq.Headers.UserAgent.ParseAdd(AppLogger.HttpUserAgent);
+                    using var relResp = await _http.SendAsync(relReq, mbCts.Token);
+                    if (relResp.IsSuccessStatusCode)
+                    {
+                        authoritativeMiss = true;
+                        using var relStream = await relResp.Content.ReadAsStreamAsync(mbCts.Token);
+                        using var relDoc = await JsonDocument.ParseAsync(relStream, cancellationToken: mbCts.Token);
+                        if (relDoc.RootElement.TryGetProperty("relations", out var rels) && rels.ValueKind == JsonValueKind.Array)
+                        {
+                            foreach (var rel in rels.EnumerateArray())
+                            {
+                                if (rel.TryGetProperty("url", out var uObj) && uObj.TryGetProperty("resource", out var resEl))
+                                {
+                                    var res = resEl.GetString() ?? "";
+                                    var sm = Regex.Match(res, @"open\.spotify\.com/artist/([A-Za-z0-9]{15,30})", RegexOptions.IgnoreCase);
+                                    if (sm.Success)
+                                    {
+                                        foundId = sm.Groups[1].Value;
+                                        break;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                else
+                {
+                    authoritativeMiss = true;
+                }
+            }
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
+        catch { }
+
+        if (!string.IsNullOrWhiteSpace(foundId))
+        {
+            _extArtistIdCache[norm] = new CachedArtistId(foundId, DateTimeOffset.UtcNow.Add(ExtArtistTtl));
+            SaveDiskCacheSafe();
+        }
+        else if (authoritativeMiss)
+        {
+            // Short in-memory-only miss cache; never poison disk cache on transient failure or cancellation
+            _extArtistIdCache[norm] = new CachedArtistId(null, DateTimeOffset.UtcNow.Add(ExtArtistMissTtl));
+        }
+        return foundId;
+    }
+
+    private static List<KworbEntry> ParseKworbTable(string html, bool isSong)
+    {
+        var list = new List<KworbEntry>();
+        var tables = Regex.Matches(html, @"<table\b[^>]*>([\s\S]*?)</table>", RegexOptions.IgnoreCase);
+        if (tables.Count == 0) return list;
+
+        string? targetTable = null;
+        int maxRows = -1;
+        foreach (Match tm in tables)
+        {
+            var body = tm.Groups[1].Value;
+            if (body.Contains("Daily", StringComparison.OrdinalIgnoreCase)
+                && body.Contains("Streams", StringComparison.OrdinalIgnoreCase))
+            {
+                int rowCount = Regex.Matches(body, @"<tr\b", RegexOptions.IgnoreCase).Count;
+                if (rowCount > maxRows)
+                {
+                    maxRows = rowCount;
+                    targetTable = body;
+                }
+            }
+        }
+        if (targetTable == null) return list;
+
+        foreach (Match rm in Regex.Matches(targetTable, @"<tr\b[^>]*>([\s\S]*?)</tr>", RegexOptions.IgnoreCase))
+        {
+            var cells = Regex.Matches(rm.Groups[1].Value, @"<td\b[^>]*>([\s\S]*?)</td>", RegexOptions.IgnoreCase);
+            if (cells.Count < 3) continue;
+
+            var titleRaw = WebUtility.HtmlDecode(Regex.Replace(cells[0].Groups[1].Value, @"<[^>]+>", "")).Trim();
+            if (titleRaw.StartsWith("*", StringComparison.Ordinal) || titleRaw.StartsWith("^", StringComparison.Ordinal))
+                titleRaw = titleRaw[1..].Trim();
+            if (string.IsNullOrWhiteSpace(titleRaw)) continue;
+
+            var streams = ParseLong(cells[1].Groups[1].Value);
+            var daily = ParseLong(cells[2].Groups[1].Value);
+            if (streams <= 0) continue;
+
+            var normRaw = MetadataCleaner.NormalizeForMatch(titleRaw);
+            var cleaned = isSong
+                ? MetadataCleaner.CleanTrackTitle(titleRaw)
+                : MetadataCleaner.CleanAlbumTitle(titleRaw);
+            var normClean = MetadataCleaner.NormalizeForMatch(cleaned);
+            if (string.IsNullOrEmpty(normClean)) continue;
+
+            var tokens = normClean.Split(' ', StringSplitOptions.RemoveEmptyEntries)
+                .Where(t => t.Length >= 2)
+                .Distinct(StringComparer.Ordinal)
+                .ToArray();
+
+            string? trackId = null;
+            if (isSong)
+            {
+                var tidMatch = Regex.Match(cells[0].Groups[1].Value, @"open\.spotify\.com/track/([A-Za-z0-9]{15,30})", RegexOptions.IgnoreCase);
+                if (tidMatch.Success) trackId = tidMatch.Groups[1].Value;
+            }
+
+            list.Add(new KworbEntry(titleRaw, normRaw, normClean, normClean.Replace(" ", ""), tokens, streams, daily, trackId));
+        }
+
+        return list;
+    }
+
+    private static SpotifyStreamMetrics? BuildSpotifyMetrics(KworbArtistCache cache, string album, string track, string? wikiTitle)
+    {
+        KworbEntry? albMatch = null;
+        var albCandidates = new List<string>();
+        if (!string.IsNullOrWhiteSpace(album)) albCandidates.Add(album);
+        var wikiClean = MetadataCleaner.StripWikipediaDisambiguation(wikiTitle);
+        if (!string.IsNullOrWhiteSpace(wikiClean) && !albCandidates.Contains(wikiClean, StringComparer.OrdinalIgnoreCase))
+            albCandidates.Add(wikiClean);
+
+        foreach (var cand in albCandidates)
+        {
+            albMatch = MatchKworbEntry(cache.Albums, cand, isSong: false);
+            if (albMatch != null) break;
+        }
+
+        KworbEntry? songMatch = !string.IsNullOrWhiteSpace(track)
+            ? MatchKworbEntry(cache.Songs, track, isSong: true)
+            : null;
+
+        if (albMatch == null && songMatch == null) return null;
+
+        return new SpotifyStreamMetrics
+        {
+            ArtistId = cache.ArtistId,
+            TrackId = songMatch?.TrackId,
+            AlbumStreams = albMatch?.Streams,
+            AlbumDaily = albMatch?.Daily,
+            MatchedAlbumName = albMatch?.Title,
+            TrackStreams = songMatch?.Streams,
+            TrackDaily = songMatch?.Daily,
+            MatchedTrackName = songMatch?.Title,
+            KworbAlbumsUrl = $"https://kworb.net/spotify/artist/{cache.ArtistId}_albums.html",
+            KworbSongsUrl = $"https://kworb.net/spotify/artist/{cache.ArtistId}_songs.html"
+        };
+    }
+
+    private static KworbEntry? MatchKworbEntry(List<KworbEntry> entries, string rawTarget, bool isSong)
+    {
+        if (entries.Count == 0 || string.IsNullOrWhiteSpace(rawTarget)) return null;
+
+        var normRaw = MetadataCleaner.NormalizeForMatch(rawTarget);
+        var targetClean = isSong ? MetadataCleaner.CleanTrackTitle(rawTarget) : MetadataCleaner.CleanAlbumTitle(rawTarget);
+        var normClean = MetadataCleaner.NormalizeForMatch(targetClean);
+        if (string.IsNullOrEmpty(normClean)) return null;
+        var compactClean = normClean.Replace(" ", "");
+
+        // 1. Exact raw match (distinguishes "Speak Now (Taylor's Version)" from "Speak Now")
+        var exactRaw = entries
+            .Where(e => e.NormRaw == normRaw)
+            .OrderByDescending(e => e.Streams)
+            .FirstOrDefault();
+        if (exactRaw != null) return exactRaw;
+
+        // 2. Exact cleaned match (e.g. "folklore" -> "folklore (deluxe version)", "ANTI" -> "ANTI (Deluxe)")
+        var exactClean = entries
+            .Where(e => e.NormClean == normClean || e.CompactClean == compactClean)
+            .OrderByDescending(e => e.Streams)
+            .FirstOrDefault();
+        if (exactClean != null) return exactClean;
+
+        // 3. Prefix/contains match
+        if (compactClean.Length >= 4)
+        {
+            var prefix = entries
+                .Where(e => e.CompactClean.StartsWith(compactClean, StringComparison.Ordinal)
+                    || (compactClean.StartsWith(e.CompactClean, StringComparison.Ordinal) && e.CompactClean.Length >= 4))
+                .OrderByDescending(e => e.Streams)
+                .FirstOrDefault();
+            if (prefix != null) return prefix;
+
+            // 4. Token-subset fallback (e.g. extra subtitles like "(from the Disney+ special)" or "Vol. 1")
+            var targetTokens = normClean.Split(' ', StringSplitOptions.RemoveEmptyEntries)
+                .Where(t => t.Length >= 2)
+                .Distinct(StringComparer.Ordinal)
+                .ToArray();
+            if (targetTokens.Length >= 2)
+            {
+                var tokenHit = entries
+                    .Where(e => targetTokens.All(tok => e.Tokens.Contains(tok, StringComparer.Ordinal)))
+                    .OrderBy(e => Math.Abs(e.Tokens.Length - targetTokens.Length))
+                    .ThenByDescending(e => e.Streams)
+                    .FirstOrDefault();
+                if (tokenHit != null) return tokenHit;
+            }
+
+            // 5. Wildcard match for asterisk-censored titles
+            if (rawTarget.Contains('*'))
+            {
+                var pattern = "^" + Regex.Escape(normClean.Replace("*", "___WC___")).Replace("___WC___", ".*") + "$";
+                var wild = entries
+                    .Where(e => Regex.IsMatch(e.NormClean, pattern))
+                    .OrderByDescending(e => e.Streams)
+                    .FirstOrDefault();
+                if (wild != null) return wild;
+            }
+        }
+
+        return null;
+    }
+
+    private async Task<HddChartsCache?> EnsureHddChartsSafeAsync(CancellationToken ct)
+    {
+        var cur = _hddCache;
+        if (cur != null && DateTimeOffset.UtcNow - cur.FetchedAt < HddTtl)
+            return cur;
+
+        await _hddLock.WaitAsync(ct);
+        try
+        {
+            cur = _hddCache;
+            if (cur != null && DateTimeOffset.UtcNow - cur.FetchedAt < HddTtl)
+                return cur;
+
+            var weeklyTask = FetchStringOrNullAsync("https://www.hitsdailydouble.com/charts/hits-top-50", ct);
+            var ytdTask = FetchStringOrNullAsync("https://www.hitsdailydouble.com/charts/ytd-albums", ct);
+            await Task.WhenAll(weeklyTask, ytdTask);
+
+            var (weeklyRows, weeklyDate) = !string.IsNullOrEmpty(weeklyTask.Result)
+                ? ParseHddWeekly(weeklyTask.Result)
+                : (new List<HddWeeklyRow>(), null);
+            var (ytdRows, ytdDate) = !string.IsNullOrEmpty(ytdTask.Result)
+                ? ParseHddYtd(ytdTask.Result)
+                : (new List<HddYtdRow>(), null);
+
+            if (weeklyRows.Count == 0 && ytdRows.Count == 0)
+                return cur;
+
+            var refreshed = new HddChartsCache(weeklyRows, ytdRows, weeklyDate, ytdDate, DateTimeOffset.UtcNow);
+            _hddCache = refreshed;
+            SaveDiskCacheSafe();
+            return refreshed;
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
+        catch (Exception ex)
+        {
+            AppLogger.Warn("StreamingHdd", $"HDD fetch failed: {ex.Message}");
+            return cur;
+        }
+        finally
+        {
+            _hddLock.Release();
+        }
+    }
+
+    private static string? ExtractHddChartDate(string html)
+    {
+        var m = Regex.Match(html, @"<title[^>]*>[^<]*\((\d{4}-\d{2}-\d{2})\)", RegexOptions.IgnoreCase);
+        return m.Success ? m.Groups[1].Value : null;
+    }
+
+    private static (string Artist, string Album) ExtractHddArtistAlbum(string cellHtml)
+    {
+        var h5 = Regex.Match(cellHtml, @"<h5\b[^>]*>([\s\S]*?)</h5>", RegexOptions.IgnoreCase);
+        if (!h5.Success) return (string.Empty, string.Empty);
+        var clean = WebUtility.HtmlDecode(Regex.Replace(h5.Groups[1].Value, @"<!--[\s\S]*?-->|<[^>]+>", "")).Trim();
+        var sep = clean.IndexOf('|');
+        if (sep < 0) return (string.Empty, clean);
+        return (clean[..sep].Trim(), clean[(sep + 1)..].Trim());
+    }
+
+    private static (List<HddWeeklyRow> Rows, string? ChartDate) ParseHddWeekly(string html)
+    {
+        var rows = new List<HddWeeklyRow>();
+        var chartDate = ExtractHddChartDate(html);
+        var tbl = Regex.Match(html, @"<table\b[^>]*>([\s\S]*?)</table>", RegexOptions.IgnoreCase);
+        if (!tbl.Success) return (rows, chartDate);
+
+        foreach (Match rm in Regex.Matches(tbl.Groups[1].Value, @"<tr\b[^>]*>([\s\S]*?)</tr>", RegexOptions.IgnoreCase))
+        {
+            var cells = Regex.Matches(rm.Groups[1].Value, @"<td\b[^>]*>([\s\S]*?)</td>", RegexOptions.IgnoreCase);
+            if (cells.Count < 8) continue;
+
+            var lw = ParseNullableInt(cells[0].Groups[1].Value);
+            var tw = ParseNullableInt(cells[1].Groups[1].Value);
+            if (!tw.HasValue || tw.Value < 1 || tw.Value > 100) continue;
+
+            var (artist, album) = ExtractHddArtistAlbum(cells[2].Groups[1].Value);
+            if (string.IsNullOrWhiteSpace(artist) || string.IsNullOrWhiteSpace(album)) continue;
+
+            var activity = ParseLong(cells[3].Groups[1].Value);
+            if (activity <= 0) continue;
+
+            var chg = StripTags(cells[4].Groups[1].Value);
+            var pure = ParseNullableLong(cells[5].Groups[1].Value);
+            var tea = ParseNullableLong(cells[6].Groups[1].Value);
+            var sea = ParseNullableLong(cells[7].Groups[1].Value);
+
+            var normA = MetadataCleaner.NormalizeForMatch(MetadataCleaner.ExtractPrimaryArtist(artist));
+            var normB = MetadataCleaner.NormalizeForMatch(MetadataCleaner.CleanAlbumTitle(album));
+            rows.Add(new HddWeeklyRow(
+                normA,
+                normB,
+                normA.Replace(" ", ""),
+                normB.Replace(" ", ""),
+                new HddWeeklyMetrics
+                {
+                    Rank = tw.Value,
+                    LastWeek = lw,
+                    Activity = activity,
+                    PureAlbums = pure,
+                    Tea = tea,
+                    Sea = sea,
+                    ChangePct = string.IsNullOrWhiteSpace(chg) || chg == "--" ? null : chg,
+                    ChartDate = chartDate
+                }));
+        }
+
+        return (rows, chartDate);
+    }
+
+    private static (List<HddYtdRow> Rows, string? ChartDate) ParseHddYtd(string html)
+    {
+        var rows = new List<HddYtdRow>();
+        var chartDate = ExtractHddChartDate(html);
+        var tbl = Regex.Match(html, @"<table\b[^>]*>([\s\S]*?)</table>", RegexOptions.IgnoreCase);
+        if (!tbl.Success) return (rows, chartDate);
+
+        foreach (Match rm in Regex.Matches(tbl.Groups[1].Value, @"<tr\b[^>]*>([\s\S]*?)</tr>", RegexOptions.IgnoreCase))
+        {
+            var cells = Regex.Matches(rm.Groups[1].Value, @"<td\b[^>]*>([\s\S]*?)</td>", RegexOptions.IgnoreCase);
+            if (cells.Count < 6) continue;
+
+            var rank = ParseNullableInt(cells[0].Groups[1].Value);
+            if (!rank.HasValue || rank.Value < 1 || rank.Value > 100) continue;
+
+            var (artist, album) = ExtractHddArtistAlbum(cells[1].Groups[1].Value);
+            if (string.IsNullOrWhiteSpace(artist) || string.IsNullOrWhiteSpace(album)) continue;
+
+            var activity = ParseLong(cells[2].Groups[1].Value);
+            if (activity <= 0) continue;
+
+            var pure = ParseNullableLong(cells[3].Groups[1].Value);
+            var audio = ParseNullableLong(cells[5].Groups[1].Value);
+
+            var normA = MetadataCleaner.NormalizeForMatch(MetadataCleaner.ExtractPrimaryArtist(artist));
+            var normB = MetadataCleaner.NormalizeForMatch(MetadataCleaner.CleanAlbumTitle(album));
+            rows.Add(new HddYtdRow(
+                normA,
+                normB,
+                normA.Replace(" ", ""),
+                normB.Replace(" ", ""),
+                new HddYtdMetrics
+                {
+                    Rank = rank.Value,
+                    Activity = activity,
+                    PureAlbums = pure,
+                    AudioStreams = audio,
+                    ChartDate = chartDate
+                }));
+        }
+
+        return (rows, chartDate);
+    }
+
+    private static HddWeeklyMetrics? FindHddWeekly(List<HddWeeklyRow> rows, string artist, string album, string? wikiTitle)
+    {
+        foreach (var cand in BuildAlbumCandidates(album, wikiTitle))
+        {
+            var normA = MetadataCleaner.NormalizeForMatch(MetadataCleaner.ExtractPrimaryArtist(artist)).Replace(" ", "");
+            var normB = MetadataCleaner.NormalizeForMatch(MetadataCleaner.CleanAlbumTitle(cand)).Replace(" ", "");
+            if (string.IsNullOrEmpty(normA) || string.IsNullOrEmpty(normB)) continue;
+            var hit = rows.FirstOrDefault(r =>
+                (r.CompactArtist == normA || (normA.Length >= 4 && r.CompactArtist.Contains(normA)) || (r.CompactArtist.Length >= 4 && normA.Contains(r.CompactArtist)))
+                && (r.CompactAlbum == normB || (normB.Length >= 4 && r.CompactAlbum.StartsWith(normB)) || (r.CompactAlbum.Length >= 4 && normB.StartsWith(r.CompactAlbum))));
+            if (hit != null) return hit.Metrics;
+        }
+        return null;
+    }
+
+    private static HddYtdMetrics? FindHddYtd(List<HddYtdRow> rows, string artist, string album, string? wikiTitle)
+    {
+        foreach (var cand in BuildAlbumCandidates(album, wikiTitle))
+        {
+            var normA = MetadataCleaner.NormalizeForMatch(MetadataCleaner.ExtractPrimaryArtist(artist)).Replace(" ", "");
+            var normB = MetadataCleaner.NormalizeForMatch(MetadataCleaner.CleanAlbumTitle(cand)).Replace(" ", "");
+            if (string.IsNullOrEmpty(normA) || string.IsNullOrEmpty(normB)) continue;
+            var hit = rows.FirstOrDefault(r =>
+                (r.CompactArtist == normA || (normA.Length >= 4 && r.CompactArtist.Contains(normA)) || (r.CompactArtist.Length >= 4 && normA.Contains(r.CompactArtist)))
+                && (r.CompactAlbum == normB || (normB.Length >= 4 && r.CompactAlbum.StartsWith(normB)) || (r.CompactAlbum.Length >= 4 && normB.StartsWith(r.CompactAlbum))));
+            if (hit != null) return hit.Metrics;
+        }
+        return null;
+    }
+
+    private static List<string> BuildAlbumCandidates(string album, string? wikiTitle)
+    {
+        var list = new List<string>();
+        if (!string.IsNullOrWhiteSpace(album)) list.Add(album);
+        var cleanWiki = MetadataCleaner.StripWikipediaDisambiguation(wikiTitle);
+        if (!string.IsNullOrWhiteSpace(cleanWiki) && !list.Contains(cleanWiki, StringComparer.OrdinalIgnoreCase))
+            list.Add(cleanWiki);
+        return list;
+    }
+
+    private async Task<string?> FetchStringOrNullAsync(string url, CancellationToken ct, int timeoutSeconds = 12)
+    {
+        using var localCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        localCts.CancelAfter(TimeSpan.FromSeconds(timeoutSeconds));
+        try
+        {
+            using var resp = await _http.GetAsync(url, localCts.Token);
+            if (!resp.IsSuccessStatusCode)
+            {
+                if ((int)resp.StatusCode >= 500 || (int)resp.StatusCode == 429)
+                    AppLogger.Warn("StreamingHdd", $"HTTP {(int)resp.StatusCode} fetching {url}");
+                return null;
+            }
+            return await resp.Content.ReadAsStringAsync(localCts.Token);
+        }
+        catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+        {
+            AppLogger.Warn("StreamingHdd", $"Timeout ({timeoutSeconds}s) fetching {url}");
+            return null;
+        }
+        catch (HttpRequestException ex)
+        {
+            AppLogger.Warn("StreamingHdd", $"Network error fetching {url}: {ex.Message}");
+            return null;
+        }
+    }
+
+    private async Task<UkSinglesChartRun?> FetchUkSinglesSafeAsync(string artist, string track, CancellationToken ct)
+    {
+        var trackKey = MetadataCleaner.BuildTrackKey(artist, track);
+        if (string.IsNullOrWhiteSpace(trackKey)) return null;
+
+        if (_ukSinglesCache.TryGetValue(trackKey, out var cached) && cached.ExpiresAt > DateTimeOffset.UtcNow)
+            return cached.Run;
+
+        UkSinglesChartRun? run = null;
+        try
+        {
+            var primaryArtist = MetadataCleaner.ExtractPrimaryArtist(artist);
+            var cleanTrack = MetadataCleaner.CleanTrackTitle(track);
+            var normArtist = MetadataCleaner.NormalizeForMatch(primaryArtist);
+            var normTrack = MetadataCleaner.NormalizeForMatch(cleanTrack);
+            if (string.IsNullOrEmpty(normArtist) || string.IsNullOrEmpty(normTrack)) return null;
+
+            var candidatePaths = new List<string>();
+            var directSlug = SlugifyOcc($"{primaryArtist} {cleanTrack}");
+            if (!string.IsNullOrEmpty(directSlug))
+                candidatePaths.Add($"/songs/{directSlug}/");
+
+            var searchQuery = Uri.EscapeDataString(cleanTrack.Replace("/", " ").Trim());
+            var searchHtml = await FetchStringOrNullAsync($"https://www.officialcharts.com/search/singles/{searchQuery}/", ct);
+            if (!string.IsNullOrEmpty(searchHtml))
+            {
+                var artistTokens = normArtist.Split(' ', StringSplitOptions.RemoveEmptyEntries).Where(w => w.Length >= 2).ToArray();
+                var trackTokens = normTrack.Split(' ', StringSplitOptions.RemoveEmptyEntries).Where(w => w.Length >= 2).ToArray();
+                bool wantReRecording = MetadataCleaner.IsReRecording(track);
+                var scored = new List<(string Path, int Score)>();
+                var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+                foreach (Match m in Regex.Matches(searchHtml, @"href=""(/songs/[a-z0-9\-]+/)""", RegexOptions.IgnoreCase))
+                {
+                    var path = m.Groups[1].Value;
+                    if (!seen.Add(path)) continue;
+                    var slugNorm = path.Replace("/songs/", "").Trim('/').Replace('-', ' ');
+                    int artHits = artistTokens.Count(t => slugNorm.Contains(t, StringComparison.Ordinal));
+                    int trkHits = trackTokens.Count(t => slugNorm.Contains(t, StringComparison.Ordinal));
+                    if (artHits == 0 || trkHits == 0) continue;
+                    // Never let an original recording pick up a re-recording's chart page
+                    bool slugIsReRecording = slugNorm.Contains("taylors version", StringComparison.Ordinal)
+                        || slugNorm.Contains("taylor s version", StringComparison.Ordinal)
+                        || Regex.IsMatch(slugNorm, @"\bre ?record(?:ed|ing)?\b");
+                    if (!wantReRecording && slugIsReRecording) continue;
+
+                    int score = artHits * 4 + trkHits * 5;
+                    if (slugNorm.StartsWith(normArtist.Replace(" ", " "), StringComparison.Ordinal)) score += 6;
+                    if (slugNorm == $"{normArtist} {normTrack}") score += 20;
+                    if (wantReRecording && slugIsReRecording) score += 15;
+                    scored.Add((path, score));
+                }
+
+                foreach (var best in scored.OrderByDescending(x => x.Score).Take(2))
+                {
+                    if (!candidatePaths.Contains(best.Path, StringComparer.OrdinalIgnoreCase))
+                        candidatePaths.Insert(0, best.Path);
+                }
+            }
+
+            foreach (var path in candidatePaths.Take(2))
+            {
+                var url = $"https://www.officialcharts.com{path}";
+                var html = await FetchStringOrNullAsync(url, ct);
+                if (string.IsNullOrEmpty(html)) continue;
+                var parsed = ParseOfficialChartsUkSingles(html, url, normArtist, normTrack);
+                if (parsed != null)
+                {
+                    run = parsed;
+                    break;
+                }
+            }
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
+        catch (Exception ex)
+        {
+            AppLogger.Warn("StreamingHdd", $"UK Singles fetch failed for '{artist} - {track}': {ex.Message}");
+        }
+
+        _ukSinglesCache[trackKey] = new CachedUkSingles(
+            run,
+            DateTimeOffset.UtcNow.Add(run != null ? TrackChartHitTtl : TrackChartMissTtl));
+        SaveDiskCacheSafe();
+        return run;
+    }
+
+    private static string SlugifyOcc(string raw)
+    {
+        if (string.IsNullOrWhiteSpace(raw)) return string.Empty;
+        var norm = MetadataCleaner.NormalizeForMatch(raw);
+        return Regex.Replace(norm, @"\s+", "-").Trim('-');
+    }
+
+    private static UkSinglesChartRun? ParseOfficialChartsUkSingles(string html, string url, string expectedNormArtist, string expectedNormTrack)
+    {
+        var titleMatch = Regex.Match(html, @"<title>([\s\S]*?)</title>", RegexOptions.IgnoreCase);
+        if (titleMatch.Success)
+        {
+            var pageTitleNorm = MetadataCleaner.NormalizeForMatch(StripTags(titleMatch.Groups[1].Value));
+            var artTokens = expectedNormArtist.Split(' ', StringSplitOptions.RemoveEmptyEntries).Where(w => w.Length >= 2).ToArray();
+            var trkTokens = expectedNormTrack.Split(' ', StringSplitOptions.RemoveEmptyEntries).Where(w => w.Length >= 2).ToArray();
+            bool artOk = artTokens.Length == 0 || artTokens.Any(t => pageTitleNorm.Contains(t, StringComparison.Ordinal));
+            bool trkOk = trkTokens.Length == 0 || trkTokens.Any(t => pageTitleNorm.Contains(t, StringComparison.Ordinal));
+            if (!artOk || !trkOk) return null;
+        }
+
+        var byDate = new Dictionary<DateTime, int>();
+        var matches = Regex.Matches(
+            html,
+            @"/charts/singles-chart/(\d{8})/7501/""[^>]*title=""View\s+(\d{2}/\d{2}/\d{4})\s+chart""[^>]*><span[^>]*>(\d{1,3})</span>",
+            RegexOptions.IgnoreCase);
+
+        foreach (Match m in matches)
+        {
+            if (!DateTime.TryParseExact(m.Groups[1].Value, "yyyyMMdd", CultureInfo.InvariantCulture, DateTimeStyles.None, out var dt))
+                continue;
+            if (!int.TryParse(m.Groups[3].Value, out var rank) || rank < 1 || rank > 100)
+                continue;
+            if (!byDate.TryGetValue(dt, out var prev) || rank < prev)
+                byDate[dt] = rank;
+        }
+
+        if (byDate.Count == 0) return null;
+
+        var rows = byDate.OrderBy(kv => kv.Key).Select(kv => (Date: kv.Key, Rank: kv.Value)).ToList();
+        int peak = rows.Min(x => x.Rank);
+        int weeksAtNo1 = rows.Count(x => x.Rank == 1);
+        int weeksInTop10 = rows.Count(x => x.Rank <= 10);
+        var sampledIdx = DownsampleChartIndices(rows.Select(r => (r.Date, r.Rank)).ToList(), maxPoints: 96, gapDays: 16);
+
+        var pts = sampledIdx.Select(i => new Bb200Point
+        {
+            Date = rows[i].Date.ToString("yyyy-MM-dd"),
+            Rank = rows[i].Rank
+        }).ToList();
+
+        return new UkSinglesChartRun
+        {
+            Peak = peak,
+            DebutRank = rows[0].Rank,
+            DebutDate = rows[0].Date.ToString("yyyy-MM-dd"),
+            LastDate = rows[^1].Date.ToString("yyyy-MM-dd"),
+            TotalWeeks = rows.Count,
+            WeeksAtNo1 = weeksAtNo1,
+            WeeksInTop10 = weeksInTop10,
+            SourceUrl = url,
+            Points = pts
+        };
+    }
+
+    private async Task<SpotifyDailyChartRun?> FetchSpotifyDailyRunSafeAsync(string trackId, CancellationToken ct)
+    {
+        if (string.IsNullOrWhiteSpace(trackId)) return null;
+
+        if (_spotifyDailyCache.TryGetValue(trackId, out var cached) && cached.ExpiresAt > DateTimeOffset.UtcNow)
+            return cached.Run;
+
+        SpotifyDailyChartRun? run = null;
+        try
+        {
+            var url = $"https://kworb.net/spotify/track/{trackId}.html";
+            var html = await FetchStringOrNullAsync(url, ct, timeoutSeconds: 16);
+            if (!string.IsNullOrEmpty(html))
+            {
+                run = ParseKworbSpotifyDailyTrack(html, trackId, url);
+            }
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
+        catch (Exception ex)
+        {
+            AppLogger.Warn("StreamingHdd", $"Spotify daily track fetch failed for '{trackId}': {ex.Message}");
+        }
+
+        _spotifyDailyCache[trackId] = new CachedSpotifyDaily(
+            run,
+            DateTimeOffset.UtcNow.Add(run != null ? TrackChartHitTtl : TrackChartMissTtl));
+        if (run != null) SaveDiskCacheSafe();
+        return run;
+    }
+
+    private sealed record KworbParsedChartTable(
+        List<(DateTime Date, int Rank, long Streams)> Rows,
+        int? SummaryPeak,
+        long? SummaryPeakStreams);
+
+    private static KworbParsedChartTable? ParseKworbGlobalChartTable(string? tableHtml)
+    {
+        if (string.IsNullOrWhiteSpace(tableHtml)) return null;
+
+        var headerMatch = Regex.Match(tableHtml, @"<tr\b[^>]*>([\s\S]*?)</tr>", RegexOptions.IgnoreCase);
+        if (!headerMatch.Success) return null;
+        var headers = Regex.Matches(headerMatch.Groups[1].Value, @"<th\b[^>]*>([\s\S]*?)</th>", RegexOptions.IgnoreCase)
+            .Select(m => StripTags(m.Groups[1].Value))
+            .ToList();
+        int globalIdx = headers.FindIndex(h => h.Equals("Global", StringComparison.OrdinalIgnoreCase));
+        if (globalIdx < 1) return null;
+
+        int? summaryPeak = null;
+        long? summaryPeakStreams = null;
+        var byDate = new Dictionary<DateTime, (int Rank, long Streams)>();
+
+        foreach (Match rm in Regex.Matches(tableHtml, @"<tr\b[^>]*>([\s\S]*?)</tr>", RegexOptions.IgnoreCase))
+        {
+            var cells = Regex.Matches(rm.Groups[1].Value, @"<td\b[^>]*>([\s\S]*?)</td>", RegexOptions.IgnoreCase);
+            if (cells.Count <= globalIdx) continue;
+
+            var label = StripTags(cells[0].Groups[1].Value);
+            var gCell = cells[globalIdx].Groups[1].Value;
+            if (gCell.Trim() == "--") continue;
+
+            var pMatch = Regex.Match(gCell, @"<span\s+class=""p""[^>]*>(\d{1,3})</span>", RegexOptions.IgnoreCase);
+            if (!pMatch.Success || !int.TryParse(pMatch.Groups[1].Value, out var rank) || rank < 1 || rank > 200)
+                continue;
+
+            long streams = 0;
+            var sMatch = Regex.Match(gCell, @"<span\s+class=""s""[^>]*>([\d,]+)</span>", RegexOptions.IgnoreCase);
+            if (sMatch.Success)
+            {
+                long.TryParse(sMatch.Groups[1].Value.Replace(",", ""), NumberStyles.Integer, CultureInfo.InvariantCulture, out streams);
+            }
+
+            if (label.Equals("Peak", StringComparison.OrdinalIgnoreCase))
+            {
+                summaryPeak = rank;
+                if (streams > 0) summaryPeakStreams = streams;
+                continue;
+            }
+
+            if (!DateTime.TryParseExact(label, "yyyy/MM/dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out var dt))
+                continue;
+
+            if (!byDate.TryGetValue(dt, out var prev) || rank < prev.Rank)
+                byDate[dt] = (rank, streams);
+        }
+
+        var rows = byDate.OrderBy(kv => kv.Key)
+            .Select(kv => (Date: kv.Key, Rank: kv.Value.Rank, Streams: kv.Value.Streams))
+            .ToList();
+
+        return new KworbParsedChartTable(rows, summaryPeak, summaryPeakStreams);
+    }
+
+    private static SpotifyDailyChartRun? ParseKworbSpotifyDailyTrack(string html, string trackId, string url)
+    {
+        // Kworb embeds <div class="weekly"><table>...</table></div> (full historical weekly archive)
+        // and <div class="daily"><table>...</table></div> (for long-running hits, Kworb rolls off older daily rows and keeps only ~30 recent days!).
+        string? weeklyTableHtml = null;
+        string? dailyTableHtml = null;
+
+        var weeklyDiv = Regex.Match(html, @"<div\s+class=""weekly""[^>]*>[\s\S]*?<table\b[^>]*>([\s\S]*?)</table>", RegexOptions.IgnoreCase);
+        if (weeklyDiv.Success) weeklyTableHtml = weeklyDiv.Groups[1].Value;
+
+        var dailyDiv = Regex.Match(html, @"<div\s+class=""daily""[^>]*>[\s\S]*?<table\b[^>]*>([\s\S]*?)</table>", RegexOptions.IgnoreCase);
+        if (dailyDiv.Success) dailyTableHtml = dailyDiv.Groups[1].Value;
+
+        if (weeklyTableHtml == null && dailyTableHtml == null)
+        {
+            var tables = Regex.Matches(html, @"<table\b[^>]*>([\s\S]*?)</table>", RegexOptions.IgnoreCase);
+            if (tables.Count == 0) return null;
+            if (tables.Count >= 2)
+            {
+                weeklyTableHtml = tables[0].Groups[1].Value;
+                dailyTableHtml = tables[1].Groups[1].Value;
+            }
+            else
+            {
+                dailyTableHtml = tables[0].Groups[1].Value;
+            }
+        }
+
+        var weeklyParsed = ParseKworbGlobalChartTable(weeklyTableHtml);
+        var dailyParsed = ParseKworbGlobalChartTable(dailyTableHtml);
+
+        var dailyRows = dailyParsed?.Rows ?? new List<(DateTime Date, int Rank, long Streams)>();
+        var weeklyRows = weeklyParsed?.Rows ?? new List<(DateTime Date, int Rank, long Streams)>();
+
+        // Decide whether the daily table has the full chart run, or whether Kworb rolled off old daily rows
+        // (e.g. Dua Lipa - Levitating has 0 Global daily rows vs 116 weekly rows; Blinding Lights has only last 27 daily rows vs 2019-2026 weekly).
+        bool dailyCoversFullRun = dailyRows.Count >= 2
+            && (weeklyRows.Count < 2 || (dailyRows[0].Date - weeklyRows[0].Date).TotalDays <= 14);
+
+        bool useWeekly;
+        List<(DateTime Date, int Rank, long Streams)> activeRows;
+        if (dailyCoversFullRun)
+        {
+            useWeekly = false;
+            activeRows = dailyRows;
+        }
+        else if (weeklyRows.Count >= 2)
+        {
+            useWeekly = true;
+            activeRows = weeklyRows;
+        }
+        else if (dailyRows.Count > 0)
+        {
+            useWeekly = false;
+            activeRows = dailyRows;
+        }
+        else if (weeklyRows.Count > 0)
+        {
+            useWeekly = true;
+            activeRows = weeklyRows;
+        }
+        else
+        {
+            return null;
+        }
+
+        int curvePeak = activeRows.Min(x => x.Rank);
+        int effectivePeak = dailyParsed?.SummaryPeak is > 0
+            ? Math.Min(dailyParsed.SummaryPeak.Value, curvePeak)
+            : (weeklyParsed?.SummaryPeak is > 0 ? Math.Min(weeklyParsed.SummaryPeak.Value, curvePeak) : curvePeak);
+
+        long effectivePeakStreams = dailyParsed?.SummaryPeakStreams is > 0
+            ? dailyParsed.SummaryPeakStreams.Value
+            : (useWeekly ? 0 : activeRows.Max(x => x.Streams));
+
+        int daysAtPeak = useWeekly ? 0 : activeRows.Count(x => x.Rank == effectivePeak);
+        int top10Days = useWeekly ? activeRows.Count(x => x.Rank <= 10) * 7 : activeRows.Count(x => x.Rank <= 10);
+        int totalDays = useWeekly ? activeRows.Count * 7 : activeRows.Count;
+        int totalWeeks = useWeekly ? activeRows.Count : (weeklyRows.Count > 0 ? weeklyRows.Count : Math.Max(1, (int)Math.Ceiling(activeRows.Count / 7.0)));
+
+        var sampledIdx = DownsampleChartIndices(
+            activeRows.Select(r => (r.Date, r.Rank)).ToList(),
+            maxPoints: 96,
+            gapDays: useWeekly ? 16 : 5);
+
+        var pts = sampledIdx.Select(i => new SpotifyDailyPoint
+        {
+            Date = activeRows[i].Date.ToString("yyyy-MM-dd"),
+            Rank = activeRows[i].Rank,
+            Streams = activeRows[i].Streams
+        }).ToList();
+
+        return new SpotifyDailyChartRun
+        {
+            TrackId = trackId,
+            Peak = effectivePeak,
+            DaysAtPeak = daysAtPeak,
+            TotalDays = totalDays,
+            TotalWeeks = totalWeeks,
+            Top10Days = top10Days,
+            PeakStreams = effectivePeakStreams,
+            DebutRank = activeRows[0].Rank,
+            DebutDate = activeRows[0].Date.ToString("yyyy-MM-dd"),
+            LastDate = activeRows[^1].Date.ToString("yyyy-MM-dd"),
+            Granularity = useWeekly ? "weekly" : "daily",
+            KworbTrackUrl = url,
+            Points = pts
+        };
+    }
+
+    private static List<int> DownsampleChartIndices(List<(DateTime Date, int Rank)> rows, int maxPoints, int gapDays)
+    {
+        if (rows.Count <= maxPoints)
+            return Enumerable.Range(0, rows.Count).ToList();
+
+        var selected = new SortedSet<int>();
+        for (int i = 0; i < Math.Min(20, rows.Count); i++) selected.Add(i);
+        for (int i = Math.Max(0, rows.Count - 14); i < rows.Count; i++) selected.Add(i);
+
+        int obsPeak = rows.Min(x => x.Rank);
+        int firstPeak = rows.FindIndex(x => x.Rank == obsPeak);
+        if (firstPeak >= 0) selected.Add(firstPeak);
+
+        for (int i = 0; i < rows.Count; i++)
+        {
+            if (rows[i].Rank == 1 && selected.Count < maxPoints - 10) selected.Add(i);
+            if (i > 0 && (rows[i].Date - rows[i - 1].Date).TotalDays > gapDays)
+            {
+                selected.Add(i - 1);
+                selected.Add(i);
+            }
+        }
+
+        if (selected.Count > maxPoints)
+        {
+            var core = selected.ToList();
+            var thinned = new SortedSet<int> { 0, rows.Count - 1 };
+            if (firstPeak >= 0) thinned.Add(firstPeak);
+            double step = (double)(core.Count - 1) / Math.Max(1, maxPoints - 4);
+            for (int k = 0; k < maxPoints - 3; k++)
+            {
+                int ci = (int)Math.Round(k * step);
+                if (ci >= 0 && ci < core.Count) thinned.Add(core[ci]);
+            }
+            return thinned.ToList();
+        }
+
+        int budget = maxPoints - selected.Count;
+        if (budget > 0)
+        {
+            var candidates = new List<int>();
+            for (int i = 1; i < rows.Count - 1; i++)
+            {
+                if (!selected.Contains(i)) candidates.Add(i);
+            }
+            if (candidates.Count <= budget)
+            {
+                foreach (var c in candidates) selected.Add(c);
+            }
+            else
+            {
+                double step = (double)(candidates.Count - 1) / Math.Max(1, budget - 1);
+                for (int k = 0; k < budget; k++)
+                {
+                    int ci = (int)Math.Round(k * step);
+                    if (ci >= 0 && ci < candidates.Count) selected.Add(candidates[ci]);
+                }
+            }
+        }
+
+        return selected.ToList();
+    }
+
+    private static string StripTags(string html) =>
+        WebUtility.HtmlDecode(Regex.Replace(html ?? string.Empty, @"<!--[\s\S]*?-->|<[^>]+>", "")).Trim();
+
+    private static long ParseLong(string html)
+    {
+        var m = Regex.Match(StripTags(html), @"-?\d[\d,]*");
+        if (!m.Success) return 0;
+        return long.TryParse(m.Value.Replace(",", ""), NumberStyles.Integer, CultureInfo.InvariantCulture, out var val) ? val : 0;
+    }
+
+    private static long? ParseNullableLong(string html)
+    {
+        var v = ParseLong(html);
+        return v > 0 ? v : null;
+    }
+
+    private static int? ParseNullableInt(string html)
+    {
+        var m = Regex.Match(StripTags(html), @"\b(\d{1,4})\b");
+        if (!m.Success) return null;
+        return int.TryParse(m.Groups[1].Value, out var val) ? val : null;
+    }
+
+    public void Dispose()
+    {
+        _http.Dispose();
+        _hddLock.Dispose();
+    }
+}

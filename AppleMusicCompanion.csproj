@@ -1,0 +1,62 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net8.0-windows10.0.19041.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <UseWPF>true</UseWPF>
+    <UseWindowsForms>true</UseWindowsForms>
+    <AssemblyName>SleeveNote</AssemblyName>
+    <RootNamespace>AppleMusicCompanion</RootNamespace>
+    <ApplicationManifest>app.manifest</ApplicationManifest>
+    <NoWarn>$(NoWarn);WFAC010</NoWarn>
+    <Version>1.1.0</Version>
+    <BuildTimestamp Condition="'$(BuildTimestamp)' == ''">$([System.DateTime]::Now.ToString('yyyyMMdd-HHmm'))</BuildTimestamp>
+    <DefaultItemExcludes>$(DefaultItemExcludes);tests\**;release\**;dist\**</DefaultItemExcludes>
+    <PublishDocumentationFiles>false</PublishDocumentationFiles>
+    <PublishReferencesDocumentationFiles>false</PublishReferencesDocumentationFiles>
+    <AllowedReferenceRelatedFileExtensions>.pdb</AllowedReferenceRelatedFileExtensions>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <AssemblyMetadata Include="BuildTimestamp" Value="$(BuildTimestamp)" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <Using Remove="System.Windows.Forms" />
+    <Using Remove="System.Drawing" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.Web.WebView2" Version="1.0.2903.40" />
+    <PackageReference Include="Microsoft.Data.Sqlite" Version="8.0.11" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <Content Include="wwwroot\**\*">
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+    </Content>
+    <Content Include="Data\**\*">
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+    </Content>
+  </ItemGroup>
+
+  <Target Name="CleanPublishArtifacts" AfterTargets="Publish">
+    <ItemGroup>
+      <_WebView2XmlFiles Include="$(PublishDir)Microsoft.Web.WebView2.*.xml" />
+      <_AllPublishRuntimeDirs Include="$([System.IO.Directory]::GetDirectories('$(PublishDir)runtimes'))"
+                              Condition="Exists('$(PublishDir)runtimes')" />
+      <_NonWinX64RuntimeDirs Include="@(_AllPublishRuntimeDirs)"
+                             Condition="'%(Filename)' != 'win-x64'" />
+    </ItemGroup>
+    <Delete Files="@(_WebView2XmlFiles)" Condition="'@(_WebView2XmlFiles)' != ''" />
+    <RemoveDir Directories="@(_NonWinX64RuntimeDirs)" Condition="'@(_NonWinX64RuntimeDirs)' != ''" />
+    <ItemGroup>
+      <_RemainingRuntimeFiles Include="$(PublishDir)runtimes\**\*" Condition="Exists('$(PublishDir)runtimes')" />
+    </ItemGroup>
+    <RemoveDir Directories="$(PublishDir)runtimes"
+               Condition="Exists('$(PublishDir)runtimes') And '@(_RemainingRuntimeFiles)' == ''" />
+  </Target>
+
+</Project>

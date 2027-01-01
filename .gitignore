@@ -1,0 +1,9 @@
+bin/
+obj/
+dist/
+release/
+.preview/
+.vs/
+*.user
+*.suo
+*.zip
