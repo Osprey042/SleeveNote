@@ -11,6 +11,9 @@ namespace AppleMusicCompanion;
 public partial class App : System.Windows.Application
 {
     private Mutex? _singleInstanceMutex;
+    private bool _ownsMutex;
+    private EventWaitHandle? _activateEvent;
+    private CancellationTokenSource? _activateListenerCts;
     private Forms.NotifyIcon? _trayIcon;
     private MainWindow? _mainWindow;
     private DatabaseService? _db;
@@ -24,8 +27,22 @@ public partial class App : System.Windows.Application
         RegisterGlobalExceptionHandlers();
 
         _singleInstanceMutex = new Mutex(true, "AppleMusicCompanion_SingleInstance_Mutex", out bool isNew);
+        _ownsMutex = isNew;
         if (!isNew)
         {
+            // Signal the already-running instance to restore its window & tray icon immediately
+            try
+            {
+                if (EventWaitHandle.TryOpenExisting("SleeveNote_Activate_Event", out var existingEvt))
+                {
+                    existingEvt.Set();
+                    existingEvt.Dispose();
+                    Shutdown();
+                    return;
+                }
+            }
+            catch { }
+
             System.Windows.MessageBox.Show("Sleeve Note 已在后台托盘运行。", "Sleeve Note", MessageBoxButton.OK, MessageBoxImage.Information);
             Shutdown();
             return;
@@ -33,9 +50,16 @@ public partial class App : System.Windows.Application
 
         try
         {
+            bool startInTray = e.Args.Any(a => a.Equals("--startup", StringComparison.OrdinalIgnoreCase));
             _db = new DatabaseService();
-            _mainWindow = new MainWindow(_db);
+            _mainWindow = new MainWindow(_db, startInTray);
             InitializeTrayIcon();
+            StartActivateEventListener();
+            if (startInTray)
+            {
+                _mainWindow.ShowActivated = false;
+                _mainWindow.Opacity = 0;
+            }
             _mainWindow.Show();
         }
         catch (Exception ex)
@@ -115,11 +139,30 @@ public partial class App : System.Windows.Application
         menu.Items.Add("贴靠主窗口左侧", null, (_, _) => _mainWindow?.SetDockSideFromTray("left"));
         menu.Items.Add("自由悬浮模式", null, (_, _) => _mainWindow?.SetDockSideFromTray("floating"));
         menu.Items.Add(new Forms.ToolStripSeparator());
+        var startupItem = new Forms.ToolStripMenuItem("开机自动启动")
+        {
+            CheckOnClick = false
+        };
+        startupItem.Click += (_, _) =>
+        {
+            if (_mainWindow == null) return;
+            var next = !_mainWindow.IsLaunchAtStartupEnabled;
+            _mainWindow.SetLaunchAtStartupFromTray(next);
+            startupItem.Checked = next;
+        };
+        menu.Opening += (_, _) =>
+        {
+            if (_mainWindow != null)
+            {
+                startupItem.Checked = _mainWindow.IsLaunchAtStartupEnabled;
+            }
+        };
+        menu.Items.Add(startupItem);
         menu.Items.Add("打开本地数据目录", null, (_, _) =>
         {
             if (_db != null)
             {
-                Process.Start(new ProcessStartInfo("explorer.exe", _db.DatabaseDirectory) { UseShellExecute = true });
+                AppLogger.OpenFolderInExplorer(_db.DatabaseDirectory);
             }
         });
         menu.Items.Add("打开运行日志", null, (_, _) => AppLogger.OpenLogDirectory());
@@ -134,6 +177,52 @@ public partial class App : System.Windows.Application
             }
         };
         _trayIcon.DoubleClick += (_, _) => ShowMainWindow();
+    }
+
+    public void RefreshTrayIcon()
+    {
+        Dispatcher.BeginInvoke(() =>
+        {
+            if (_trayIcon == null) return;
+            try
+            {
+                _trayIcon.Visible = false;
+                _trayIcon.Visible = true;
+            }
+            catch { }
+        });
+    }
+
+    private void StartActivateEventListener()
+    {
+        try
+        {
+            _activateEvent = new EventWaitHandle(false, EventResetMode.AutoReset, "SleeveNote_Activate_Event");
+            _activateListenerCts = new CancellationTokenSource();
+            var ct = _activateListenerCts.Token;
+            var handles = new WaitHandle[] { _activateEvent, ct.WaitHandle };
+            var listener = new Thread(() =>
+            {
+                while (!ct.IsCancellationRequested)
+                {
+                    int idx = WaitHandle.WaitAny(handles);
+                    if (idx == 0)
+                    {
+                        RefreshTrayIcon();
+                        ShowMainWindow();
+                    }
+                    else
+                    {
+                        break;
+                    }
+                }
+            })
+            {
+                IsBackground = true
+            };
+            listener.Start();
+        }
+        catch { }
     }
 
     private void ShowMainWindow()
@@ -164,12 +253,19 @@ public partial class App : System.Windows.Application
 
     protected override void OnExit(ExitEventArgs e)
     {
+        try { _activateListenerCts?.Cancel(); } catch { }
+        _activateListenerCts?.Dispose();
+        _activateEvent?.Dispose();
         if (_trayIcon != null)
         {
             _trayIcon.Visible = false;
             _trayIcon.Dispose();
         }
-        _singleInstanceMutex?.ReleaseMutex();
+        if (_ownsMutex)
+        {
+            try { _singleInstanceMutex?.ReleaseMutex(); } catch { }
+            _ownsMutex = false;
+        }
         _singleInstanceMutex?.Dispose();
         base.OnExit(e);
     }

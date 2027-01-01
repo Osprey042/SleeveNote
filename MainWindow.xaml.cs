@@ -32,6 +32,7 @@ public partial class MainWindow : Window
     private bool _webReady;
     private string _lastFetchedAlbumKey = string.Empty;
     private string _inFlightAlbumKey = string.Empty;
+    private readonly bool _startInTray;
     private string _liveMetricsInFlightTrackKey = string.Empty;
     private CancellationTokenSource? _fetchCts;
     private CancellationTokenSource? _liveMetricsCts;
@@ -41,13 +42,25 @@ public partial class MainWindow : Window
         PropertyNamingPolicy = JsonNamingPolicy.CamelCase
     };
 
-    public MainWindow(DatabaseService db)
+    public bool IsLaunchAtStartupEnabled => _settings.LaunchAtStartup;
+
+    public MainWindow(DatabaseService db, bool startInTray = false)
     {
         InitializeComponent();
+        _startInTray = startInTray;
 
         _db = db;
         _db.PurgeOutdatedCriticCache(CriticAggregatorService.CurrentCacheSchemaVersion);
         _settings = _db.LoadSettings();
+        if (IsLaunchAtStartupRegistered() && !_settings.LaunchAtStartup)
+        {
+            _settings.LaunchAtStartup = true;
+            _db.SaveSettings(_settings);
+        }
+        if (_settings.LaunchAtStartup)
+        {
+            ApplyLaunchAtStartup(true);
+        }
         _smtc = new SmtcService();
         _tracker = new ListeningTrackerService(_db);
         _offline = new OfflineRankingsService();
@@ -68,9 +81,39 @@ public partial class MainWindow : Window
         _tracker.StatsUpdated += OnStatsUpdated;
         _dock.DockModeChanged += (_, _) => PushFullState();
 
-        SourceInitialized += (_, _) => WindowDockService.ApplyWindows11RoundedCorners(this, _settings.Theme != "light");
+        SourceInitialized += (_, _) =>
+        {
+            WindowDockService.ApplyWindows11RoundedCorners(this, _settings.Theme != "light");
+            AttachTaskbarCreatedHook();
+        };
         Loaded += MainWindow_Loaded;
     }
+
+    private uint _taskbarCreatedMsg;
+
+    private void AttachTaskbarCreatedHook()
+    {
+        try
+        {
+            _taskbarCreatedMsg = RegisterWindowMessage("TaskbarCreated");
+            var hwnd = new WindowInteropHelper(this).Handle;
+            var source = HwndSource.FromHwnd(hwnd);
+            source?.AddHook(WndProcHook);
+        }
+        catch { }
+    }
+
+    private IntPtr WndProcHook(IntPtr hwnd, int msg, IntPtr wParam, IntPtr lParam, ref bool handled)
+    {
+        if (_taskbarCreatedMsg != 0 && (uint)msg == _taskbarCreatedMsg)
+        {
+            (System.Windows.Application.Current as App)?.RefreshTrayIcon();
+        }
+        return IntPtr.Zero;
+    }
+
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    private static extern uint RegisterWindowMessage(string lpString);
 
     private async void MainWindow_Loaded(object sender, RoutedEventArgs e)
     {
@@ -84,7 +127,18 @@ public partial class MainWindow : Window
             }
 
             _dock.Configure(_settings.DockSide, _settings.PanelWidth, _settings.AutoHideWhenAppleMusicClosed);
-            _dock.SetForceVisible(true); // Show visibly on first launch until user hides or closes Apple Music
+            if (_startInTray)
+            {
+                _dock.SetForceVisible(false);
+                _dock.SetHiddenToTray(true);
+                Hide();
+                Opacity = 1;
+                AppLogger.Info("Startup", "Launched silently in background tray (--startup).");
+            }
+            else
+            {
+                _dock.SetForceVisible(true); // Show visibly on first launch until user hides or closes player
+            }
             _dock.Start();
 
             _tracker.Start();
@@ -118,11 +172,7 @@ public partial class MainWindow : Window
                 MessageBoxImage.Warning);
             if (res == MessageBoxResult.Yes)
             {
-                try
-                {
-                    Process.Start(new ProcessStartInfo("https://go.microsoft.com/fwlink/p/?LinkId=2124703") { UseShellExecute = true });
-                }
-                catch { }
+                AppLogger.OpenExternalUrl("https://go.microsoft.com/fwlink/p/?LinkId=2124703");
             }
             return false;
         }
@@ -577,7 +627,7 @@ public partial class MainWindow : Window
                     var fmt = root.TryGetProperty("format", out var fmtEl) ? fmtEl.GetString() ?? "json" : "json";
                     var path = _db.ExportArchiveToFile(fmt);
                     PostToWeb("toast", new { message = $"已导出备份至：{Path.GetFileName(path)}" });
-                    Process.Start(new ProcessStartInfo("explorer.exe", $"/select,\"{path}\"") { UseShellExecute = true });
+                    AppLogger.SelectFileInExplorer(path);
                     break;
 
                 case "hotBackupDatabase":
@@ -604,7 +654,7 @@ public partial class MainWindow : Window
                     var url = root.TryGetProperty("url", out var urlEl) ? urlEl.GetString() : null;
                     if (!string.IsNullOrWhiteSpace(url) && (url.StartsWith("https://", StringComparison.OrdinalIgnoreCase) || url.StartsWith("http://", StringComparison.OrdinalIgnoreCase)))
                     {
-                        Process.Start(new ProcessStartInfo(url) { UseShellExecute = true });
+                        AppLogger.OpenExternalUrl(url);
                     }
                     break;
 
@@ -1039,6 +1089,21 @@ public partial class MainWindow : Window
         PostToWeb("toast", new { message = $"已自动识别并保存：{string.Join(" · ", found)}" });
     }
 
+    private static bool IsLaunchAtStartupRegistered()
+    {
+        try
+        {
+            const string runKeyPath = @"Software\Microsoft\Windows\CurrentVersion\Run";
+            using var key = Registry.CurrentUser.OpenSubKey(runKeyPath, writable: false);
+            var val = key?.GetValue("SleeveNote") as string;
+            return !string.IsNullOrWhiteSpace(val);
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
     private static void ApplyLaunchAtStartup(bool enabled)
     {
         try
@@ -1054,7 +1119,8 @@ public partial class MainWindow : Window
                 {
                     key.DeleteValue("AppleMusicCompanion", throwOnMissingValue: false);
                     key.DeleteValue("MusicCompanion", throwOnMissingValue: false);
-                    key.SetValue("SleeveNote", $"\"{exePath}\"");
+                    key.SetValue("SleeveNote", $"\"{exePath}\" --startup");
+                    AppLogger.Info("Startup", $"Enabled Windows launch-at-startup: \"{exePath}\" --startup");
                 }
             }
             else
@@ -1062,9 +1128,22 @@ public partial class MainWindow : Window
                 key.DeleteValue("SleeveNote", throwOnMissingValue: false);
                 key.DeleteValue("MusicCompanion", throwOnMissingValue: false);
                 key.DeleteValue("AppleMusicCompanion", throwOnMissingValue: false);
+                AppLogger.Info("Startup", "Disabled Windows launch-at-startup.");
             }
         }
-        catch { }
+        catch (Exception ex)
+        {
+            AppLogger.Warn("Startup", $"Failed to update Windows startup registry: {ex.Message}");
+        }
+    }
+
+    public void SetLaunchAtStartupFromTray(bool enabled)
+    {
+        _settings.LaunchAtStartup = enabled;
+        _db.SaveSettings(_settings);
+        ApplyLaunchAtStartup(enabled);
+        PushFullState();
+        PostToWeb("toast", new { message = enabled ? "已开启 Windows 开机自启（后台托盘）" : "已关闭 Windows 开机自启" });
     }
 
     private void HandleSaveSettings(JsonElement root)
@@ -1316,7 +1395,7 @@ public partial class MainWindow : Window
         }
         try
         {
-            Process.Start(new ProcessStartInfo("explorer.exe", $"/select,\"{scriptPath}\"") { UseShellExecute = true });
+            AppLogger.SelectFileInExplorer(scriptPath);
         }
         catch { }
     }
@@ -1330,7 +1409,7 @@ public partial class MainWindow : Window
                 _tracker.Flush();
                 var backupPath = _db.BackupDatabaseToFile();
                 PostToWeb("toast", new { message = $"已热备份数据库：{Path.GetFileName(backupPath)}" });
-                Process.Start(new ProcessStartInfo("explorer.exe", $"/select,\"{backupPath}\"") { UseShellExecute = true });
+                AppLogger.SelectFileInExplorer(backupPath);
             }
             catch (Exception ex)
             {

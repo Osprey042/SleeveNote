@@ -121,9 +121,107 @@ public static class AppLogger
         try
         {
             Directory.CreateDirectory(LogDirectory);
-            Process.Start(new ProcessStartInfo("explorer.exe", LogDirectory) { UseShellExecute = true });
+            OpenFolderInExplorer(LogDirectory);
         }
         catch { }
+    }
+
+    public static void OpenFolderInExplorer(string folderPath)
+    {
+        if (string.IsNullOrWhiteSpace(folderPath)) return;
+        try
+        {
+            Directory.CreateDirectory(folderPath);
+            // Open the folder path directly via ShellExecuteEx (routes to existing Desktop Explorer via COM without spawning a child explorer.exe)
+            Process.Start(new ProcessStartInfo
+            {
+                FileName = folderPath,
+                Verb = "open",
+                UseShellExecute = true
+            });
+        }
+        catch (Exception ex)
+        {
+            Warn("Shell", $"Failed to open folder '{folderPath}': {ex.Message}");
+        }
+    }
+
+    public static void SelectFileInExplorer(string filePath)
+    {
+        if (string.IsNullOrWhiteSpace(filePath)) return;
+        try
+        {
+            var fullPath = Path.GetFullPath(filePath);
+            var dir = Path.GetDirectoryName(fullPath);
+
+            // SHOpenFolderAndSelectItems requires an STA thread and talks directly to the existing Desktop Explorer via COM (never spawns explorer.exe)
+            var sta = new Thread(() =>
+            {
+                IntPtr pidl = IntPtr.Zero;
+                try
+                {
+                    pidl = ILCreateFromPathW(fullPath);
+                    if (pidl != IntPtr.Zero)
+                    {
+                        int hr = SHOpenFolderAndSelectItems(pidl, 0, IntPtr.Zero, 0);
+                        if (hr == 0) return;
+                    }
+                    if (!string.IsNullOrWhiteSpace(dir))
+                    {
+                        OpenFolderInExplorer(dir);
+                    }
+                }
+                catch (Exception ex)
+                {
+                    Warn("Shell", $"SHOpenFolderAndSelectItems failed for '{fullPath}': {ex.Message}");
+                    if (!string.IsNullOrWhiteSpace(dir))
+                    {
+                        OpenFolderInExplorer(dir);
+                    }
+                }
+                finally
+                {
+                    if (pidl != IntPtr.Zero) ILFree(pidl);
+                }
+            })
+            {
+                IsBackground = true
+            };
+            sta.SetApartmentState(ApartmentState.STA);
+            sta.Start();
+        }
+        catch (Exception ex)
+        {
+            Warn("Shell", $"Failed to select file '{filePath}': {ex.Message}");
+        }
+    }
+
+    [DllImport("shell32.dll", CharSet = CharSet.Unicode)]
+    private static extern IntPtr ILCreateFromPathW(string pszPath);
+
+    [DllImport("shell32.dll")]
+    private static extern int SHOpenFolderAndSelectItems(IntPtr pidlFolder, uint cidl, IntPtr apidl, uint dwFlags);
+
+    [DllImport("shell32.dll")]
+    private static extern void ILFree(IntPtr pidl);
+
+    public static void OpenExternalUrl(string url)
+    {
+        if (string.IsNullOrWhiteSpace(url)) return;
+        try
+        {
+            var winDir = Environment.GetFolderPath(Environment.SpecialFolder.Windows);
+            Process.Start(new ProcessStartInfo
+            {
+                FileName = url,
+                WorkingDirectory = winDir,
+                UseShellExecute = true
+            });
+        }
+        catch (Exception ex)
+        {
+            Warn("Shell", $"Failed to open URL '{url}': {ex.Message}");
+        }
     }
 
     private static void CleanupOldLogs()
