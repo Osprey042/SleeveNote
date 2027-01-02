@@ -14,7 +14,7 @@ public sealed partial class CriticAggregatorService : IDisposable
     private readonly HttpClient _http;
     private readonly System.Collections.Concurrent.ConcurrentDictionary<string, List<RiaaAlbumOfflineRecord>> _liveRiaaCache = new(StringComparer.Ordinal);
 
-    public const int CurrentCacheSchemaVersion = 29;
+    public const int CurrentCacheSchemaVersion = 30;
 
     private static readonly SemaphoreSlim MbRateGate = new(1, 1);
     private static DateTime _lastMbRequestUtc = DateTime.MinValue;
@@ -579,7 +579,13 @@ public sealed partial class CriticAggregatorService : IDisposable
                     }
                     else if (offlineEntries.Count > 0)
                     {
-                        critics.GrammyEntries = MergeGrammyEntries(offlineEntries, critics.GrammyEntries, critics.MatchedAlbumTitle);
+                        // When offline record already carries complete verified entries matching exact wins/noms,
+                        // use them directly so noisy/partial Wikipedia album-page prose never duplicates or skews them.
+                        bool isCompleteOffline = offlineEntries.Count == gr.Noms
+                            && offlineEntries.Count(e => e.Won) == gr.Wins;
+                        critics.GrammyEntries = isCompleteOffline
+                            ? offlineEntries
+                            : MergeGrammyEntries(offlineEntries, critics.GrammyEntries, critics.MatchedAlbumTitle);
                     }
                 }
                 else
@@ -3291,7 +3297,20 @@ public sealed partial class CriticAggregatorService : IDisposable
         ["Best Score Soundtrack for Visual Media"] = "最佳视觉媒体配乐专辑",
         ["Best Song Written for Visual Media"] = "最佳视觉媒体歌曲",
         ["Best Remixed Recording"] = "最佳混音制作",
-        ["Producer of the Year, Non-Classical"] = "年度非古典制作人"
+        ["Producer of the Year, Non-Classical"] = "年度非古典制作人",
+        ["Best Producer of the Year"] = "年度制作人",
+        ["Best Arrangement Accompanying Vocalist(s) or Instrumentalist(s)"] = "最佳伴唱/伴奏编曲",
+        ["Best Arrangement of Voices"] = "最佳人声编曲",
+        ["Best Contemporary Group Performance (Vocal or Instrumental)"] = "最佳当代组合表演",
+        ["Best Contemporary Vocal Performance by a Duo, Group or Chorus"] = "最佳当代人声组合表演",
+        ["Best Global Musical Performance"] = "最佳全球音乐表演",
+        ["Best Inspirational Performance"] = "最佳励志表演",
+        ["Best Instrumental Composition"] = "最佳器乐作曲",
+        ["Best Original Score Written for A Motion Picture or A Television Special"] = "最佳电影/电视原创配乐",
+        ["Best Pop Performance By a Duo or Group"] = "最佳流行组合/合唱表演",
+        ["Best Pop Vocal Performance by a Duo or Group"] = "最佳流行组合/合唱表演",
+        ["Best Recording for Children"] = "最佳儿童唱片",
+        ["Best Urban/Alternative Performance"] = "最佳都市/另类表演"
     };
 
     private static string TranslateGrammyCategory(string rawEnglish)

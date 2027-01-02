@@ -892,5 +892,34 @@ Test("OfflineRankingsService and StreamingAndHddService resolve localized East A
         $"Expected BTS Kworb artist ID 3Nrfpe0tUJi4K4DXYWgMUX, got '{kworbId}'");
 });
 
+// 31. Complete verified Grammy entries across all offline grammy_albums.json records
+Test("Offline grammy_albums.json has complete verified entries matching exact wins/noms", () =>
+{
+    var grammyPath = Path.Combine(AppContext.BaseDirectory, "Data", "grammy_albums.json");
+    var jsonOpts = new System.Text.Json.JsonSerializerOptions { PropertyNameCaseInsensitive = true };
+    var records = System.Text.Json.JsonSerializer.Deserialize<List<GrammyOfflineRecord>>(File.ReadAllText(grammyPath), jsonOpts);
+    Assert(records != null && records.Count >= 90, $"Unexpected grammy_albums.json count: {records?.Count}");
+
+    foreach (var rec in records!)
+    {
+        if (rec.Wins == 0 && rec.Noms == 0) continue;
+        Assert(rec.Entries != null && rec.Entries.Count == rec.Noms,
+            $"Incomplete Grammy entries for {rec.Artist} - {rec.Album}: {rec.Entries?.Count ?? 0}/{rec.Noms}");
+        Assert(rec.Entries!.Count(e => e.Won) == rec.Wins,
+            $"Mismatched Grammy wins for {rec.Artist} - {rec.Album}: {rec.Entries!.Count(e => e.Won)}/{rec.Wins}");
+        Assert(rec.Entries!.All(e => !string.IsNullOrWhiteSpace(e.Category)),
+            $"Empty Grammy category in {rec.Artist} - {rec.Album}");
+    }
+
+    var jlp = offline.FindGrammy("Alanis Morissette", "Jagged Little Pill");
+    Assert(jlp != null && jlp.Wins == 4 && jlp.Noms == 6 && jlp.Entries.Count == 6 && jlp.Entries.Count(e => e.Won) == 4,
+        $"Expected Jagged Little Pill 4W/6N with 6 entries, got {jlp?.Wins}W/{jlp?.Noms}N ({jlp?.Entries.Count})");
+    Assert(jlp!.Entries.Any(e => e.Category == "年度专辑" && e.Won)
+        && jlp.Entries.Any(e => e.Category == "最佳摇滚专辑" && e.Won)
+        && jlp.Entries.Any(e => e.Category == "最佳摇滚女歌手" && e.Won && e.Work == "You Oughta Know")
+        && jlp.Entries.Any(e => e.Category == "最佳摇滚歌曲" && e.Won && e.Work == "You Oughta Know"),
+        "Jagged Little Pill should list all 4 verified wins including You Oughta Know categories");
+});
+
 Console.WriteLine($"SmokeTests summary: {passed} passed, {failed} failed.");
 return failed == 0 ? 0 : 1;
