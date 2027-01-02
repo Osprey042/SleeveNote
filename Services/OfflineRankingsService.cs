@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.IO;
 using System.Net;
+using System.Runtime.InteropServices;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 using AppleMusicCompanion.Models;
@@ -261,6 +262,7 @@ public sealed class OfflineRankingsService
     private readonly IndexedCatalog<Decade2010sListsOfflineRecord> _decade2010sLists = new();
     private readonly IndexedCatalog<UserScoreOfflineRecord> _builtInUserScores = new();
     private readonly IndexedCatalog<GrammyOfflineRecord> _grammy = new();
+    private readonly IndexedCatalog<GmaOfflineRecord> _gma = new();
     private readonly IndexedCatalog<Bb200OfflineRecord> _bb200Runs = new();
     private readonly IndexedCatalog<Hot100RunOfflineRecord> _hot100Runs = new();
     private readonly IndexedCatalog<SpotifyDailyOfflineRecord> _spotifyDaily = new();
@@ -276,6 +278,7 @@ public sealed class OfflineRankingsService
 
     private readonly HashSet<string> _knownKoreanArtists = new(StringComparer.Ordinal);
     private readonly HashSet<string> _knownJapaneseArtists = new(StringComparer.Ordinal);
+    private int _gmaUniqueCount;
     private int _melonUniqueCount;
     private int _bbJapanRunsUniqueCount;
     private int _bbJapanYearEndUniqueCount;
@@ -323,6 +326,7 @@ public sealed class OfflineRankingsService
             LoadList(Path.Combine(baseDir, "Data", "decade_2010s_lists.json"), _decade2010sLists, x => x.Artist, x => x.Album);
             LoadList(Path.Combine(baseDir, "Data", "user_scores_snapshot.json"), _builtInUserScores, x => x.Artist, x => x.Album);
             LoadList(Path.Combine(baseDir, "Data", "grammy_albums.json"), _grammy, x => x.Artist, x => x.Album);
+            LoadGmaAwards(Path.Combine(baseDir, "Data", "gma_albums.json"));
             LoadList(Path.Combine(baseDir, "Data", "bb200_runs.json"), _bb200Runs, x => x.Artist, x => x.Album);
             LoadList(Path.Combine(baseDir, "Data", "hot100_runs.json"), _hot100Runs, x => x.Artist, x => x.Track);
             LoadList(Path.Combine(baseDir, "Data", "spotify_daily_totals.json"), _spotifyDaily, x => x.Artist, x => x.Track);
@@ -770,6 +774,7 @@ public sealed class OfflineRankingsService
                     decade2010sPubs = _decade2010sPubCount,
                     decade2010sAlbums = _decade2010sLists.Count,
                     grammyCount = _grammy.Count,
+                    gmaCount = _gmaUniqueCount,
                     bb200Count = _bb200Runs.Count,
                     hot100RunsCount = _hot100Runs.Count,
                     spotifyDailyCount = _spotifyDaily.Count,
@@ -2492,6 +2497,383 @@ public sealed class OfflineRankingsService
     public GrammyOfflineRecord? FindGrammy(string artist, string album)
     {
         lock (_lock) return _grammy.Find(artist, album);
+    }
+
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode)]
+    private static extern int LCMapStringEx(
+        string? lpLocaleName,
+        uint dwMapFlags,
+        string lpSrcStr,
+        int cchSrc,
+        char[]? lpDestStr,
+        int cchDest,
+        IntPtr lpVersionInformation,
+        IntPtr lpReserved,
+        IntPtr sortHandle);
+
+    internal static string ToSimplifiedChinese(string? input)
+    {
+        if (string.IsNullOrEmpty(input)) return string.Empty;
+        const uint LCMAP_SIMPLIFIED_CHINESE = 0x02000000u;
+        try
+        {
+            int len = LCMapStringEx(null, LCMAP_SIMPLIFIED_CHINESE, input, input.Length, null, 0, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero);
+            if (len <= 0) return input;
+            var buf = new char[len];
+            int written = LCMapStringEx(null, LCMAP_SIMPLIFIED_CHINESE, input, input.Length, buf, len, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero);
+            return written > 0 ? new string(buf, 0, written) : input;
+        }
+        catch
+        {
+            return input;
+        }
+    }
+
+    private static readonly string[][] MandopopArtistAliasGroups =
+    [
+        ["周杰伦", "Jay Chou"],
+        ["王菲", "Faye Wong"],
+        ["陈奕迅", "Eason Chan"],
+        ["蔡依林", "Jolin Tsai", "JOLIN蔡依林", "JOLIN"],
+        ["林俊杰", "JJ Lin"],
+        ["张惠妹", "A-Mei", "aMEI", "阿密特", "AMIT"],
+        ["方大同", "Khalil Fong"],
+        ["草东没有派对", "No Party For Cao Dong"],
+        ["落日飞车", "Sunset Rollercoaster"],
+        ["五月天", "Mayday"],
+        ["苏打绿", "Sodagreen", "鱼丁糸", "oaeen"],
+        ["陶喆", "David Tao"],
+        ["蔡健雅", "Tanya Chua"],
+        ["邓紫棋", "G.E.M.", "GEM"],
+        ["魏如萱", "Waa Wei"],
+        ["林忆莲", "Sandy Lam"],
+        ["莫文蔚", "Karen Mok"],
+        ["孙燕姿", "Stefanie Sun"],
+        ["王力宏", "Leehom Wang", "Wang Leehom"],
+        ["田馥甄", "Hebe Tien", "Hebe"],
+        ["徐佳莹", "Lala Hsu", "LaLa徐佳莹"],
+        ["林宥嘉", "Yoga Lin"],
+        ["卢广仲", "Crowd Lu"],
+        ["陈绮贞", "Cheer Chen"],
+        ["张悬", "安溥", "焦安溥", "Deserts Chang", "anpu"],
+        ["张震岳", "Chang Chen-yue", "A-Yue"],
+        ["伍佰", "Wu Bai", "伍佰 & China Blue"],
+        ["杨乃文", "Faith Yang"],
+        ["戴佩妮", "Penny Tai"],
+        ["孙盛希", "Shi Shi"],
+        ["MC HotDog", "热狗", "MC HotDog 热狗"],
+        ["蛋堡", "Soft Lipa"],
+        ["张学友", "Jacky Cheung"],
+        ["李荣浩", "Li Ronghao"],
+        ["韦礼安", "WeiBird"],
+        ["吴青峰", "Wu Qing-feng", "Qing-feng Wu"],
+        ["萧敬腾", "Jam Hsiao"],
+        ["萧煌奇", "Ricky Hsiao"],
+        ["陈珊妮", "Sandee Chan"],
+        ["艾怡良", "Eve Ai"],
+        ["彭佳慧", "Julia Peng"],
+        ["梁静茹", "Fish Leong"],
+        ["杨丞琳", "Rainie Yang"],
+        ["范晓萱", "Mavis Fan"],
+        ["郑宜农", "Enno Cheng"],
+        ["大象体操", "Elephant Gym"],
+        ["告五人", "Accusefive"],
+        ["茄子蛋", "EggPlantEgg"],
+        ["宇宙人", "Cosmos People"],
+        ["阿爆", "ABAO", "阿爆(阿仍仍)"],
+        ["庾澄庆", "Harlem Yu"],
+        ["罗大佑", "Lo Ta-yu"],
+        ["李宗盛", "Jonathan Lee"],
+        ["周华健", "Wakin Chau"],
+        ["那英", "Na Ying"],
+        ["单依纯", "Shan Yichun"],
+        ["袁娅维", "Tia Ray"],
+        ["郭顶", "Guo Ding"],
+        ["许钧", "Xu Jun"],
+        ["裘德", "Jude Chiu"],
+        ["洪佩瑜", "Pei-Yu Hung"],
+        ["吕士轩", "Trout Fresh"],
+        ["黄宣", "YELLOW", "YELLOW黄宣"],
+        ["9m88"],
+        ["ØZI", "OZI"],
+        ["生祥乐队", "林生祥"],
+        ["李竺芯", "Siri Lee"],
+        ["岑宁儿", "Yoyo Sham"],
+        ["林家谦", "Terence Lam"],
+        ["谢安琪", "Kay Tse"],
+        ["卢凯彤", "Ellen Loo"],
+        ["张信哲", "Jeff Chang"],
+        ["刘若英", "Rene Liu"],
+        ["许哲珮", "Peggy Hsu"],
+        ["万芳", "Wanfang"],
+        ["陈升", "Bobby Chen"],
+        ["陈建骐", "George Chen"],
+        ["李泉", "James Li"],
+        ["崔健", "Cui Jian"],
+        ["窦靖童", "Leah Dou"],
+        ["周深", "Zhou Shen"],
+        ["华晨宇", "Hua Chenyu"],
+        ["毛不易", "Mao Buyi"],
+        ["薛之谦", "Joker Xue"],
+        ["朴树", "Pu Shu"],
+        ["陈粒", "Chen Li"],
+        ["新裤子", "New Pants"],
+        ["痛仰", "Miserable Faith"],
+        ["万能青年旅店", "Omnipotent Youth Society"],
+        ["宋冬野", "Song Dongye"],
+        ["张楚", "Zhang Chu"],
+        ["汪峰", "Wang Feng"],
+        ["胡彦斌", "Tiger Hu"],
+        ["常石磊", "Shilei Chang"],
+        ["顺子", "Shunza"],
+        ["A-Lin", "黄丽玲"],
+        ["戴爱玲", "Ailing Tai"],
+        ["家家", "JiaJia"],
+        ["徐怀钰", "Yuki Hsu"],
+        ["王心凌", "Cyndi Wang"],
+        ["张韶涵", "Angela Chang"],
+        ["吴克群", "Kenji Wu"],
+        ["光良", "Michael Wong"],
+        ["品冠", "Victor Wong"],
+        ["动力火车", "Power Station"],
+        ["S.H.E", "SHE"],
+        ["信乐团", "Shin"],
+        ["苏见信", "Shin"],
+        ["林志炫", "Terry Lin"],
+        ["齐秦", "Chyi Chin"],
+        ["齐豫", "Chyi Yu"],
+        ["赵传", "Chief Chao"],
+        ["黄立行", "Stanley Huang"],
+        ["热狗", "MC HotDog"],
+        ["熊仔", "Kumachan"],
+        ["杜振熙", "蛋堡", "Soft Lipa"],
+        ["葛仲珊", "Miss Ko"],
+        ["顽童MJ116", "MJ116"],
+        ["瘦子E.SO", "E.SO"],
+        ["灭火器", "Fire EX."],
+        ["闪灵", "Chthonic"],
+        ["拍谢少年", "Sorry Youth"],
+        ["血肉果汁机", "Flesh Juicer"],
+        ["麋先生", "Mixer"],
+        ["草蜢", "Grasshopper"],
+        ["黄耀明", "Anthony Wong"],
+        ["林二汶", "Eman Lam"],
+        ["卫兰", "Janice Vidal"],
+        ["王若琳", "Joanna Wang"],
+        ["曲婉婷", "Wanting"],
+        ["郁可唯", "Yisa Yu"],
+        ["谭维维", "Sitar Tan"],
+        ["张靓颖", "Jane Zhang"],
+        ["李宇春", "Chris Lee"],
+        ["尚雯婕", "Laure Shang"],
+        ["周笔畅", "Bibi Zhou"]
+    ];
+
+    private static readonly Dictionary<string, string[]> MandopopAliasMap = BuildMandopopAliasMap();
+
+    private static Dictionary<string, string[]> BuildMandopopAliasMap()
+    {
+        var map = new Dictionary<string, string[]>(StringComparer.OrdinalIgnoreCase);
+        foreach (var grp in MandopopArtistAliasGroups)
+        {
+            foreach (var raw in grp)
+            {
+                var norm = NormalizeEastAsianForMatch(ToSimplifiedChinese(raw));
+                if (string.IsNullOrEmpty(norm)) continue;
+                if (map.TryGetValue(norm, out var existing))
+                {
+                    map[norm] = existing.Concat(grp).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+                }
+                else
+                {
+                    map[norm] = grp;
+                }
+                var compact = norm.Replace(" ", "");
+                if (compact != norm && !map.ContainsKey(compact))
+                {
+                    map[compact] = map[norm];
+                }
+            }
+        }
+        return map;
+    }
+
+    private static readonly Dictionary<string, string[]> MandopopAlbumAliasMap = new(StringComparer.OrdinalIgnoreCase)
+    {
+        ["fantasy"] = ["范特西"],
+        ["yeh hui mei"] = ["叶惠美"],
+        ["common jasmin orange"] = ["七里香"],
+        ["novembers chopin"] = ["十一月的萧邦"],
+        ["still fantasy"] = ["依然范特西"],
+        ["capricorn"] = ["魔杰座"],
+        ["the era"] = ["跨时代"],
+        ["jay"] = ["杰伦"],
+        ["eight dimensions"] = ["八度空间"],
+        ["fable"] = ["寓言"],
+        ["to love"] = ["将爱"],
+        ["the dreamer"] = ["梦想家"],
+        ["the servile"] = ["丑奴儿"],
+        ["the clod"] = ["瓦合"],
+        ["autobiography"] = ["自传"],
+        ["second round"] = ["第二人生"],
+        ["winter endless"] = ["冬 未了"]
+    };
+
+    private static bool HasCjk(string s)
+    {
+        foreach (var ch in s)
+        {
+            if ((ch >= '\u4E00' && ch <= '\u9FFF') || (ch >= '\u3400' && ch <= '\u4DBF'))
+                return true;
+        }
+        return false;
+    }
+
+    private static IEnumerable<string> ExpandMandopopArtistVariants(string rawArtist)
+    {
+        if (string.IsNullOrWhiteSpace(rawArtist)) yield break;
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        IEnumerable<string> EmitWithAliases(string candidate)
+        {
+            var simp = ToSimplifiedChinese(FoldFullWidth(candidate)).Trim();
+            if (string.IsNullOrWhiteSpace(simp)) yield break;
+            if (seen.Add(simp)) yield return simp;
+
+            var norm = NormalizeEastAsianForMatch(simp);
+            var compact = norm.Replace(" ", "");
+            if (MandopopAliasMap.TryGetValue(norm, out var grp) || MandopopAliasMap.TryGetValue(compact, out grp))
+            {
+                foreach (var alias in grp)
+                {
+                    var sAlias = ToSimplifiedChinese(FoldFullWidth(alias)).Trim();
+                    if (!string.IsNullOrWhiteSpace(sAlias) && seen.Add(sAlias)) yield return sAlias;
+                }
+            }
+        }
+
+        var folded = FoldFullWidth(rawArtist).Trim();
+        foreach (var v in EmitWithAliases(folded)) yield return v;
+
+        var primary = MetadataCleaner.ExtractPrimaryArtist(folded);
+        foreach (var v in EmitWithAliases(primary)) yield return v;
+
+        var paren = Regex.Match(folded, @"^(.+?)\s*[\(（]([^\)）]+)[\)）]\s*$");
+        if (paren.Success)
+        {
+            foreach (var v in EmitWithAliases(paren.Groups[1].Value)) yield return v;
+            foreach (var v in EmitWithAliases(paren.Groups[2].Value)) yield return v;
+        }
+
+        if (folded.Contains('、') || folded.Contains('/'))
+        {
+            foreach (var part in folded.Split(new[] { '、', '/' }, StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+            {
+                if (part.Length >= 2)
+                {
+                    foreach (var v in EmitWithAliases(part)) yield return v;
+                }
+            }
+        }
+    }
+
+    private static IEnumerable<string> ExpandMandopopAlbumVariants(string rawAlbum)
+    {
+        if (string.IsNullOrWhiteSpace(rawAlbum)) yield break;
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        var cleaned = MetadataCleaner.CleanAlbumTitle(FoldFullWidth(rawAlbum)).Trim();
+        var simpFull = ToSimplifiedChinese(cleaned).Trim();
+        if (!string.IsNullOrWhiteSpace(simpFull) && seen.Add(simpFull)) yield return simpFull;
+
+        var rawSimp = ToSimplifiedChinese(FoldFullWidth(rawAlbum)).Trim();
+        if (!string.IsNullOrWhiteSpace(rawSimp) && seen.Add(rawSimp)) yield return rawSimp;
+
+        // Check English->Chinese album title alias map
+        var normAlbum = NormalizeEastAsianForMatch(simpFull);
+        if (MandopopAlbumAliasMap.TryGetValue(normAlbum, out var aliases))
+        {
+            foreach (var al in aliases)
+            {
+                var sal = ToSimplifiedChinese(al).Trim();
+                if (!string.IsNullOrWhiteSpace(sal) && seen.Add(sal)) yield return sal;
+            }
+        }
+
+        // Bilingual CJK + Latin split (e.g. "梦想家 The Dreamer" -> "梦想家" & "The Dreamer")
+        if (HasCjk(simpFull) && Regex.IsMatch(simpFull, @"[A-Za-z]"))
+        {
+            var cjkPart = Regex.Replace(simpFull, @"[A-Za-z0-9'\-.,:&!?/()]+", " ");
+            cjkPart = Regex.Replace(cjkPart, @"\s+", " ").Trim();
+            if (cjkPart.Length >= 2 && HasCjk(cjkPart) && seen.Add(cjkPart))
+            {
+                yield return cjkPart;
+            }
+
+            var latinPart = Regex.Replace(simpFull, @"[\u4E00-\u9FFF\u3400-\u4DBF]+", " ");
+            latinPart = Regex.Replace(latinPart, @"\s+", " ").Trim();
+            if (latinPart.Length >= 4 && seen.Add(latinPart))
+            {
+                yield return latinPart;
+                var normLat = NormalizeEastAsianForMatch(latinPart);
+                if (MandopopAlbumAliasMap.TryGetValue(normLat, out var latAliases))
+                {
+                    foreach (var al in latAliases)
+                    {
+                        var sal = ToSimplifiedChinese(al).Trim();
+                        if (!string.IsNullOrWhiteSpace(sal) && seen.Add(sal)) yield return sal;
+                    }
+                }
+            }
+        }
+    }
+
+    private void LoadGmaAwards(string path)
+    {
+        if (!File.Exists(path)) return;
+        try
+        {
+            var items = JsonSerializer.Deserialize<List<GmaOfflineRecord>>(File.ReadAllText(path), JsonOpts);
+            if (items == null) return;
+            _gmaUniqueCount = items.Count;
+
+            foreach (var rec in items)
+            {
+                if (string.IsNullOrWhiteSpace(rec.Artist) || string.IsNullOrWhiteSpace(rec.Album)) continue;
+                var artistVariants = ExpandMandopopArtistVariants(rec.Artist).ToList();
+                var albumVariants = ExpandMandopopAlbumVariants(rec.Album).ToList();
+                foreach (var av in artistVariants)
+                {
+                    foreach (var bv in albumVariants)
+                    {
+                        _gma.Add(rec, av, bv);
+                    }
+                }
+            }
+        }
+        catch (Exception ex)
+        {
+            System.Diagnostics.Debug.WriteLine($"[OfflineRankings] Failed to load GMA awards: {ex.Message}");
+        }
+    }
+
+    public GmaOfflineRecord? FindGma(string artist, string album)
+    {
+        if (string.IsNullOrWhiteSpace(album)) return null;
+        lock (_lock)
+        {
+            var artistVariants = ExpandMandopopArtistVariants(artist).ToList();
+            var albumVariants = ExpandMandopopAlbumVariants(album).ToList();
+            foreach (var av in artistVariants)
+            {
+                foreach (var bv in albumVariants)
+                {
+                    var hit = _gma.Find(av, bv);
+                    if (hit != null) return hit;
+                }
+            }
+            return null;
+        }
     }
 
     public Decade2010sListsOfflineRecord? FindDecade2010sLists(string artist, string album)

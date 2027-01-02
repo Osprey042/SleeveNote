@@ -121,6 +121,16 @@ public sealed class AlbumCritics
     public List<string> GrammyHighlights { get; set; } = new();
     public List<GrammyEntry> GrammyEntries { get; set; } = new();
 
+    // 9.5 Golden Melody Awards (台湾金曲奖)
+    public int? GmaWins { get; set; }
+    public int? GmaNominations { get; set; }
+    public int? GmaCeremony { get; set; }
+    public int? GmaYear { get; set; }
+    public bool GmaAlbumOfYearWin { get; set; }
+    public bool GmaMandarinAlbumWin { get; set; }
+    public bool GmaBestAlbumNom { get; set; }
+    public List<GmaEntry> GmaEntries { get; set; } = new();
+
     public DateTimeOffset FetchedAt { get; set; } = DateTimeOffset.UtcNow;
     public bool IsManualOverride { get; set; }
     public int CacheSchemaVersion { get; set; }
@@ -429,6 +439,54 @@ public sealed class GrammyEntry
 
     [JsonPropertyName("work")]
     public string? Work { get; set; }
+
+    [JsonPropertyName("won")]
+    public bool Won { get; set; }
+}
+
+public sealed class GmaOfflineRecord
+{
+    [JsonPropertyName("artist")]
+    public string Artist { get; set; } = string.Empty;
+
+    [JsonPropertyName("album")]
+    public string Album { get; set; } = string.Empty;
+
+    [JsonPropertyName("ceremony")]
+    public int Ceremony { get; set; }
+
+    [JsonPropertyName("year")]
+    public int Year { get; set; }
+
+    [JsonPropertyName("wins")]
+    public int Wins { get; set; }
+
+    [JsonPropertyName("noms")]
+    public int Noms { get; set; }
+
+    [JsonPropertyName("albumOfYearWin")]
+    public bool AlbumOfYearWin { get; set; }
+
+    [JsonPropertyName("mandarinAlbumWin")]
+    public bool MandarinAlbumWin { get; set; }
+
+    [JsonPropertyName("bestAlbumNom")]
+    public bool BestAlbumNom { get; set; }
+
+    [JsonPropertyName("entries")]
+    public List<GmaEntry> Entries { get; set; } = new();
+}
+
+public sealed class GmaEntry
+{
+    [JsonPropertyName("category")]
+    public string Category { get; set; } = string.Empty;
+
+    [JsonPropertyName("work")]
+    public string? Work { get; set; }
+
+    [JsonPropertyName("recipient")]
+    public string? Recipient { get; set; }
 
     [JsonPropertyName("won")]
     public bool Won { get; set; }

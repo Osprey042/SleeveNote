@@ -14,7 +14,7 @@ public sealed partial class CriticAggregatorService : IDisposable
     private readonly HttpClient _http;
     private readonly System.Collections.Concurrent.ConcurrentDictionary<string, List<RiaaAlbumOfflineRecord>> _liveRiaaCache = new(StringComparer.Ordinal);
 
-    public const int CurrentCacheSchemaVersion = 26;
+    public const int CurrentCacheSchemaVersion = 27;
 
     private static readonly SemaphoreSlim MbRateGate = new(1, 1);
     private static DateTime _lastMbRequestUtc = DateTime.MinValue;
@@ -333,7 +333,7 @@ public sealed partial class CriticAggregatorService : IDisposable
             if (manual.GrammyHighlights != null && manual.GrammyHighlights.Count > 0)
                 fresh.GrammyHighlights = manual.GrammyHighlights;
             if (manual.GrammyEntries != null && manual.GrammyEntries.Count > 0)
-                fresh.GrammyEntries = MergeGrammyEntries(manual.GrammyEntries, fresh.GrammyEntries);
+                fresh.GrammyEntries = MergeGrammyEntries(manual.GrammyEntries, fresh.GrammyEntries, fresh.MatchedAlbumTitle);
         }
         // Only keep manual RS500 if already on the 2023 edition; otherwise let fresh 2023 lookup win
         if (manual.Rs500Rank.HasValue && string.Equals(manual.Rs500Edition, "2023", StringComparison.OrdinalIgnoreCase))
@@ -416,6 +416,14 @@ public sealed partial class CriticAggregatorService : IDisposable
             critics.CmCspcTotal = null;
             critics.CmPureSales = null;
             critics.CmUrl = null;
+            critics.GmaWins = null;
+            critics.GmaNominations = null;
+            critics.GmaCeremony = null;
+            critics.GmaYear = null;
+            critics.GmaAlbumOfYearWin = false;
+            critics.GmaMandarinAlbumWin = false;
+            critics.GmaBestAlbumNom = false;
+            critics.GmaEntries.Clear();
         }
 
         foreach (var cand in candidateAlbums)
@@ -534,7 +542,7 @@ public sealed partial class CriticAggregatorService : IDisposable
                     }
                     else if (offlineEntries.Count > 0)
                     {
-                        critics.GrammyEntries = MergeGrammyEntries(offlineEntries, critics.GrammyEntries);
+                        critics.GrammyEntries = MergeGrammyEntries(offlineEntries, critics.GrammyEntries, critics.MatchedAlbumTitle);
                     }
                 }
                 else
@@ -551,10 +559,37 @@ public sealed partial class CriticAggregatorService : IDisposable
                     }
                     if (offlineEntries.Count > 0)
                     {
-                        critics.GrammyEntries = critics.GrammyEntries.Count == 0
-                            ? offlineEntries
-                            : MergeGrammyEntries(offlineEntries, critics.GrammyEntries);
+                        critics.GrammyEntries = MergeGrammyEntries(offlineEntries, critics.GrammyEntries, critics.MatchedAlbumTitle);
                     }
+                }
+            }
+            else if (critics.GrammyEntries.Count > 0)
+            {
+                critics.GrammyEntries = MergeGrammyEntries(critics.GrammyEntries, null, critics.MatchedAlbumTitle);
+            }
+
+            var gma = _offline.FindGma(artist, cand);
+            if (gma != null && critics.GmaEntries.Count == 0 && (critics.GmaNominations ?? 0) == 0)
+            {
+                critics.GmaWins = gma.Wins;
+                critics.GmaNominations = gma.Noms;
+                critics.GmaCeremony = gma.Ceremony > 0 ? gma.Ceremony : null;
+                critics.GmaYear = gma.Year > 0 ? gma.Year : null;
+                critics.GmaAlbumOfYearWin = gma.AlbumOfYearWin;
+                critics.GmaMandarinAlbumWin = gma.MandarinAlbumWin;
+                critics.GmaBestAlbumNom = gma.BestAlbumNom;
+                if (gma.Entries != null && gma.Entries.Count > 0)
+                {
+                    critics.GmaEntries = gma.Entries
+                        .Where(e => !string.IsNullOrWhiteSpace(e.Category))
+                        .Select(e => new GmaEntry
+                        {
+                            Category = e.Category.Trim(),
+                            Work = string.IsNullOrWhiteSpace(e.Work) ? null : e.Work.Trim(),
+                            Recipient = string.IsNullOrWhiteSpace(e.Recipient) ? null : e.Recipient.Trim(),
+                            Won = e.Won
+                        })
+                        .ToList();
                 }
             }
 
@@ -3222,27 +3257,51 @@ public sealed partial class CriticAggregatorService : IDisposable
         return list;
     }
 
-    private static List<GrammyEntry> MergeGrammyEntries(List<GrammyEntry> primary, List<GrammyEntry> secondary)
+    private static string NormalizeGrammyCategoryKey(string category)
     {
+        var s = (category ?? string.Empty).Trim().ToLowerInvariant();
+        s = Regex.Replace(s, @"\s*/\s*", "/");
+        s = Regex.Replace(s, @"\s+", " ");
+        return s;
+    }
+
+    internal static List<GrammyEntry> MergeGrammyEntries(
+        List<GrammyEntry>? primary,
+        List<GrammyEntry>? secondary,
+        string? albumTitle = null)
+    {
+        var albumNorm = string.IsNullOrWhiteSpace(albumTitle)
+            ? string.Empty
+            : MetadataCleaner.NormalizeForMatch(albumTitle);
+
         var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        var merged = new List<GrammyEntry>();
+        var pass1 = new List<(string NormCat, string NormWork, GrammyEntry Entry)>();
 
         void AddRange(List<GrammyEntry>? src)
         {
             if (src == null) return;
             foreach (var e in src)
             {
-                if (string.IsNullOrWhiteSpace(e.Category)) continue;
-                var normWork = (e.Work ?? string.Empty).Trim().ToLowerInvariant();
-                var key = $"{e.Category.Trim().ToLowerInvariant()}|{normWork}";
+                if (e == null || string.IsNullOrWhiteSpace(e.Category)) continue;
+                var cleanCat = e.Category.Trim();
+                var normCat = NormalizeGrammyCategoryKey(cleanCat);
+                var rawWork = string.IsNullOrWhiteSpace(e.Work) ? null : e.Work.Trim();
+                var normWork = rawWork != null ? MetadataCleaner.NormalizeForMatch(rawWork) : string.Empty;
+                if (!string.IsNullOrEmpty(albumNorm) && normWork == albumNorm)
+                {
+                    rawWork = null;
+                    normWork = string.Empty;
+                }
+
+                var key = $"{normCat}|{normWork}";
                 if (seen.Add(key))
                 {
-                    merged.Add(new GrammyEntry
+                    pass1.Add((normCat, normWork, new GrammyEntry
                     {
-                        Category = e.Category.Trim(),
-                        Work = string.IsNullOrWhiteSpace(e.Work) ? null : e.Work.Trim(),
+                        Category = cleanCat,
+                        Work = rawWork,
                         Won = e.Won
-                    });
+                    }));
                 }
             }
         }
@@ -3250,7 +3309,20 @@ public sealed partial class CriticAggregatorService : IDisposable
         AddRange(primary);
         AddRange(secondary);
 
-        return merged
+        // Pass 2: drop workless entries when the same (category, won) already has a specific-work entry
+        var categoriesWithSpecificWork = new HashSet<(string NormCat, bool Won)>();
+        foreach (var item in pass1)
+        {
+            if (!string.IsNullOrEmpty(item.NormWork))
+            {
+                categoriesWithSpecificWork.Add((item.NormCat, item.Entry.Won));
+            }
+        }
+
+        return pass1
+            .Where(item => !string.IsNullOrEmpty(item.NormWork)
+                || !categoriesWithSpecificWork.Contains((item.NormCat, item.Entry.Won)))
+            .Select(item => item.Entry)
             .OrderByDescending(x => x.Won)
             .ThenBy(x => GetGrammyBigFourPriority(x.Category))
             .Take(15)
@@ -3546,6 +3618,7 @@ public sealed partial class CriticAggregatorService : IDisposable
 
         if (entries.Count > 0)
         {
+            entries = MergeGrammyEntries(entries, null, critics.MatchedAlbumTitle);
             if (tableWins == 0 && !IsFutureUnawardedGrammy(ceremony, year)) tableWins = entries.Count(x => x.Won);
             if (tableNoms == 0) tableNoms = entries.Count;
         }
@@ -3564,7 +3637,7 @@ public sealed partial class CriticAggregatorService : IDisposable
             }
             if (entries.Count > 0)
             {
-                critics.GrammyEntries = MergeGrammyEntries(critics.GrammyEntries, entries);
+                critics.GrammyEntries = MergeGrammyEntries(critics.GrammyEntries, entries, critics.MatchedAlbumTitle);
             }
         }
     }

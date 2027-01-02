@@ -496,5 +496,73 @@ Test("MetadataCleaner splits Chinese enumeration comma while protecting special 
     Assert(MetadataCleaner.ExtractPrimaryArtist("Black Country, New Road") == "Black Country, New Road", "Black Country, New Road must stay protected");
 });
 
+// 16. Grammy duplicate merging & workless absorption regression (Daft Punk RAM)
+Test("CriticAggregatorService MergeGrammyEntries deduplicates workless highlights while keeping distinct songs", () =>
+{
+    var offlineEntries = new List<GrammyEntry>
+    {
+        new() { Category = "年度专辑", Won = true },
+        new() { Category = "年度制作", Won = true },
+        new() { Category = "最佳舞曲/电子专辑", Won = true },
+        new() { Category = "最佳流行组合/合唱表演", Won = true },
+        new() { Category = "最佳非古典工程专辑", Won = true }
+    };
+    var wikiEntries = new List<GrammyEntry>
+    {
+        new() { Category = "年度专辑", Work = "Random Access Memories", Won = true },
+        new() { Category = "年度制作", Work = "Get Lucky", Won = true },
+        new() { Category = "最佳舞曲/电子专辑", Won = true },
+        new() { Category = "最佳流行组合/合唱表演", Work = "Get Lucky", Won = true },
+        new() { Category = "最佳非古典工程专辑", Won = true }
+    };
+
+    var merged = CriticAggregatorService.MergeGrammyEntries(offlineEntries, wikiEntries, "Random Access Memories");
+    Assert(merged.Count == 5, $"Expected exactly 5 deduplicated entries for RAM, got {merged.Count}");
+    Assert(merged.Count(e => e.Won) == 5, $"Expected 5 winning entries, got {merged.Count(e => e.Won)}");
+    Assert(merged.Count(e => e.Category == "年度制作") == 1, "Record of the Year must not duplicate");
+    Assert(merged.First(e => e.Category == "年度制作").Work == "Get Lucky", "Record of the Year should preserve work 'Get Lucky'");
+    Assert(merged.Count(e => e.Category == "最佳流行组合/合唱表演") == 1, "Best Pop Duo/Group must not duplicate");
+    Assert(merged.First(e => e.Category == "最佳流行组合/合唱表演").Work == "Get Lucky", "Best Pop Duo/Group should preserve work 'Get Lucky'");
+    Assert(merged.First(e => e.Category == "年度专辑").Work == null, "Album of the Year work matching album title should be cleared");
+
+    // Distinct multi-song nominations in the same category must ALL be preserved
+    var multiSong = new List<GrammyEntry>
+    {
+        new() { Category = "最佳说唱表演", Work = "Song A", Won = true },
+        new() { Category = "最佳说唱表演", Work = "Song B", Won = false },
+        new() { Category = "最佳流行独唱表演", Work = "Song C", Won = false },
+        new() { Category = "最佳流行独唱表演", Work = "Song D", Won = false }
+    };
+    var mergedMulti = CriticAggregatorService.MergeGrammyEntries(multiSong, null, "Test Album");
+    Assert(mergedMulti.Count == 4, $"Expected all 4 distinct multi-song entries preserved, got {mergedMulti.Count}");
+});
+
+// 17. Golden Melody Awards (台湾金曲奖) Simplified / Traditional / English matching
+Test("OfflineRankingsService FindGma resolves Simplified, Traditional, and English Mandopop queries", () =>
+{
+    var jaySimp = offline.FindGma("周杰伦", "范特西");
+    var jayTrad = offline.FindGma("周杰倫", "范特西");
+    var jayEng = offline.FindGma("Jay Chou", "Fantasy");
+    Assert(jaySimp != null && jayTrad != null && jayEng != null, "Jay Chou《范特西》should match across Simplified/Traditional/English");
+    Assert(jaySimp!.Ceremony == 13 && jaySimp.Wins >= 5 && jaySimp.AlbumOfYearWin,
+        $"Expected Jay Chou 范特西 ceremony 13 >=5W aoty=true, got c={jaySimp.Ceremony} w={jaySimp.Wins} aoty={jaySimp.AlbumOfYearWin}");
+    Assert(jaySimp.Wins == jaySimp.Entries.Count(e => e.Won) && jaySimp.Noms == jaySimp.Entries.Count,
+        "GMA wins/noms must match entries count exactly");
+
+    var caoSimp = offline.FindGma("草东没有派对", "瓦合");
+    var caoTrad = offline.FindGma("草東沒有派對", "瓦合");
+    Assert(caoSimp != null && caoTrad != null && caoSimp.Ceremony == 35 && caoSimp.AlbumOfYearWin && caoSimp.MandarinAlbumWin,
+        $"Expected 草东没有派对《瓦合》c=35 aoty=true mandarin=true, got c={caoSimp?.Ceremony} aoty={caoSimp?.AlbumOfYearWin} m={caoSimp?.MandarinAlbumWin}");
+
+    var khalilSimp = offline.FindGma("方大同", "梦想家");
+    var khalilEng = offline.FindGma("Khalil Fong", "夢想家 The Dreamer");
+    Assert(khalilSimp != null && khalilEng != null && khalilSimp.Ceremony == 36,
+        $"Expected 方大同《梦想家》c=36, got c={khalilSimp?.Ceremony}");
+
+    var jolin = offline.FindGma("蔡依林", "Pleasure");
+    Assert(jolin != null && jolin.Ceremony == 37 && jolin.AlbumOfYearWin,
+        $"Expected 蔡依林《Pleasure》c=37 aoty=true, got c={jolin?.Ceremony} aoty={jolin?.AlbumOfYearWin}");
+});
+
 Console.WriteLine($"SmokeTests summary: {passed} passed, {failed} failed.");
 return failed == 0 ? 0 : 1;

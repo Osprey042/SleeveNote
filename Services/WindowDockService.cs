@@ -246,10 +246,20 @@ public sealed class WindowDockService : IDisposable
             }
             else if (_savedFloatHeight.HasValue)
             {
-                _companionWindow.Width = _expandedWidth;
-                _companionWindow.Height = _savedFloatHeight.Value;
-                if (_savedFloatLeft.HasValue) _companionWindow.Left = _savedFloatLeft.Value;
-                if (_savedFloatTop.HasValue) _companionWindow.Top = _savedFloatTop.Value;
+                var restoreHwnd = new WindowInteropHelper(_companionWindow).Handle;
+                double rl = _savedFloatLeft ?? _companionWindow.Left;
+                double rt = _savedFloatTop ?? _companionWindow.Top;
+                if (restoreHwnd != IntPtr.Zero)
+                {
+                    ApplyWindowBoundsAtomic(restoreHwnd, rl, rt, _expandedWidth, _savedFloatHeight.Value, tolerance: 0.5);
+                }
+                else
+                {
+                    _companionWindow.Width = _expandedWidth;
+                    _companionWindow.Height = _savedFloatHeight.Value;
+                    if (_savedFloatLeft.HasValue) _companionWindow.Left = _savedFloatLeft.Value;
+                    if (_savedFloatTop.HasValue) _companionWindow.Top = _savedFloatTop.Value;
+                }
                 ClampFloatingToWorkArea();
             }
         }
@@ -364,14 +374,7 @@ public sealed class WindowDockService : IDisposable
                     fWorkTop + 40,
                     Math.Max(fWorkTop + 40, fWorkBottom - CollapsedHeight - 40));
 
-                if (Math.Abs(_companionWindow.Left - targetFloatLeft) > 1.5)
-                    _companionWindow.Left = targetFloatLeft;
-                if (Math.Abs(_companionWindow.Top - targetFloatTop) > 1.5)
-                    _companionWindow.Top = targetFloatTop;
-                if (Math.Abs(_companionWindow.Width - CollapsedWidth) > 1.5)
-                    _companionWindow.Width = CollapsedWidth;
-                if (Math.Abs(_companionWindow.Height - CollapsedHeight) > 1.5)
-                    _companionWindow.Height = CollapsedHeight;
+                ApplyWindowBoundsAtomic(selfHwnd, targetFloatLeft, targetFloatTop, CollapsedWidth, CollapsedHeight, tolerance: 1.5);
                 if (_companionWindow.IsVisible)
                     HandleHoverWakeAndRetract(selfHwnd);
                 return;
@@ -565,14 +568,7 @@ public sealed class WindowDockService : IDisposable
             }
         }
 
-        if (Math.Abs(_companionWindow.Left - targetLeft) > 2.0)
-            _companionWindow.Left = targetLeft;
-        if (Math.Abs(_companionWindow.Top - targetTop) > 2.0)
-            _companionWindow.Top = targetTop;
-        if (Math.Abs(_companionWindow.Width - targetWidth) > 2.0)
-            _companionWindow.Width = targetWidth;
-        if (Math.Abs(_companionWindow.Height - targetHeight) > 2.0)
-            _companionWindow.Height = targetHeight;
+        ApplyWindowBoundsAtomic(selfHwnd, targetLeft, targetTop, targetWidth, targetHeight, tolerance: 2.0);
 
         if (_companionWindow.IsVisible)
         {
@@ -622,10 +618,9 @@ public sealed class WindowDockService : IDisposable
 
                     if (_dockSide == "floating" && _savedFloatHeight.HasValue)
                     {
-                        _companionWindow.Width = _expandedWidth;
-                        _companionWindow.Height = _savedFloatHeight.Value;
-                        if (_savedFloatLeft.HasValue) _companionWindow.Left = _savedFloatLeft.Value;
-                        if (_savedFloatTop.HasValue) _companionWindow.Top = _savedFloatTop.Value;
+                        double rl = _savedFloatLeft ?? _companionWindow.Left;
+                        double rt = _savedFloatTop ?? _companionWindow.Top;
+                        ApplyWindowBoundsAtomic(selfHwnd, rl, rt, _expandedWidth, _savedFloatHeight.Value, tolerance: 0.5);
                         ClampFloatingToWorkArea();
                     }
 
@@ -1104,7 +1099,24 @@ public sealed class WindowDockService : IDisposable
     private const int HTCAPTION = 2;
     private const uint SWP_NOSIZE = 0x0001;
     private const uint SWP_NOMOVE = 0x0002;
+    private const uint SWP_NOZORDER = 0x0004;
     private const uint SWP_NOACTIVATE = 0x0010;
+
+    private void ApplyWindowBoundsAtomic(IntPtr selfHwnd, double targetLeft, double targetTop, double targetWidth, double targetHeight, double tolerance = 1.5)
+    {
+        bool changed = Math.Abs(_companionWindow.Left - targetLeft) > tolerance
+            || Math.Abs(_companionWindow.Top - targetTop) > tolerance
+            || Math.Abs(_companionWindow.Width - targetWidth) > tolerance
+            || Math.Abs(_companionWindow.Height - targetHeight) > tolerance;
+        if (!changed) return;
+
+        var dpi = GetDpiScale(_companionWindow);
+        int pxLeft = (int)Math.Round(targetLeft * dpi.X);
+        int pxTop = (int)Math.Round(targetTop * dpi.Y);
+        int pxWidth = Math.Max(1, (int)Math.Round(targetWidth * dpi.X));
+        int pxHeight = Math.Max(1, (int)Math.Round(targetHeight * dpi.Y));
+        SetWindowPos(selfHwnd, IntPtr.Zero, pxLeft, pxTop, pxWidth, pxHeight, SWP_NOZORDER | SWP_NOACTIVATE);
+    }
 
     private delegate bool EnumWindowsProc(IntPtr hWnd, IntPtr lParam);
 

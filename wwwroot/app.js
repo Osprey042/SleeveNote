@@ -432,6 +432,7 @@
   let activeSingleYearEndChart = null; // 'hot100ye' | 'ifpiSingle' | null
   let certBreakdownExpanded = false;
   let grammyExpanded = false;
+  let gmaExpanded = false;
   let demoMode = false;
   let demoIndex = 0;
   let archiveData = null;
@@ -442,10 +443,13 @@
   let toastTimer = null;
   let collapseExitTimer = null;
   let panelEnterTimer = null;
+  let panelEnterRaf = null;
+  let swapRaf = null;
   let edgePillTimer = null;
   let activeCollapseSeq = null;
   let wasCollapsedState = false;
   const chartClearTimers = new Map();
+  const chartOpenRafs = new Map();
   const modalCloseTimers = new Map();
 
   const $ = (id) => document.getElementById(id);
@@ -460,15 +464,30 @@
     const panel = $('mainPanel');
     if (!panel) return;
     clearTimeout(panelEnterTimer);
+    if (panelEnterRaf) {
+      cancelAnimationFrame(panelEnterRaf);
+      panelEnterRaf = null;
+    }
     panel.classList.remove('is-collapsing', 'panel-enter');
-    void panel.offsetWidth;
-    panel.classList.add('panel-enter');
-    const done = () => {
-      clearTimeout(panelEnterTimer);
-      panel.classList.remove('panel-enter');
-    };
-    panel.addEventListener('animationend', done, { once: true });
-    panelEnterTimer = setTimeout(done, 210);
+    panel.classList.add('panel-pre-enter');
+
+    panelEnterRaf = requestAnimationFrame(() => {
+      panelEnterRaf = requestAnimationFrame(() => {
+        panelEnterRaf = null;
+        if (panel.classList.contains('is-collapsing')) {
+          panel.classList.remove('panel-pre-enter');
+          return;
+        }
+        panel.classList.remove('panel-pre-enter');
+        panel.classList.add('panel-enter');
+        const done = () => {
+          clearTimeout(panelEnterTimer);
+          panel.classList.remove('panel-enter');
+        };
+        panel.addEventListener('animationend', done, { once: true });
+        panelEnterTimer = setTimeout(done, 210);
+      });
+    });
   }
 
   function playEdgePillEnter() {
@@ -476,14 +495,15 @@
     if (!pill) return;
     clearTimeout(edgePillTimer);
     pill.classList.remove('pill-enter');
-    void pill.offsetWidth;
-    pill.classList.add('pill-enter');
-    const done = () => {
-      clearTimeout(edgePillTimer);
-      pill.classList.remove('pill-enter');
-    };
-    pill.addEventListener('animationend', done, { once: true });
-    edgePillTimer = setTimeout(done, 190);
+    requestAnimationFrame(() => {
+      pill.classList.add('pill-enter');
+      const done = () => {
+        clearTimeout(edgePillTimer);
+        pill.classList.remove('pill-enter');
+      };
+      pill.addEventListener('animationend', done, { once: true });
+      edgePillTimer = setTimeout(done, 190);
+    });
   }
 
   function startPanelCollapseExit(seq) {
@@ -494,9 +514,12 @@
     }
     clearTimeout(collapseExitTimer);
     clearTimeout(panelEnterTimer);
+    if (panelEnterRaf) {
+      cancelAnimationFrame(panelEnterRaf);
+      panelEnterRaf = null;
+    }
     activeCollapseSeq = seq;
-    panel.classList.remove('panel-enter', 'is-collapsing');
-    void panel.offsetWidth;
+    panel.classList.remove('panel-pre-enter', 'panel-enter', 'is-collapsing');
     panel.classList.add('is-collapsing');
 
     let finished = false;
@@ -508,16 +531,20 @@
       postHost('collapseReady', { seq });
     };
     panel.addEventListener('animationend', finish, { once: true });
-    collapseExitTimer = setTimeout(finish, 140);
+    collapseExitTimer = setTimeout(finish, 130);
   }
 
   function cancelPanelCollapseExit(notifyHost) {
     const hadPending = activeCollapseSeq !== null;
     clearTimeout(collapseExitTimer);
+    if (panelEnterRaf) {
+      cancelAnimationFrame(panelEnterRaf);
+      panelEnterRaf = null;
+    }
     activeCollapseSeq = null;
     const panel = $('mainPanel');
     if (panel) {
-      panel.classList.remove('is-collapsing');
+      panel.classList.remove('is-collapsing', 'panel-pre-enter');
     }
     if (notifyHost && hadPending) {
       postHost('cancelCollapse');
@@ -527,14 +554,24 @@
     }
   }
 
-  function triggerSectionSwap(el) {
-    if (!el || el.classList.contains('hidden')) return;
-    el.classList.remove('content-swap-in');
-    void el.offsetWidth;
-    el.classList.add('content-swap-in');
-    const done = () => el.classList.remove('content-swap-in');
-    el.addEventListener('animationend', done, { once: true });
-    setTimeout(done, 190);
+  function triggerSectionsSwap(elements) {
+    const targets = (elements || []).filter(el => el && !el.classList.contains('hidden'));
+    if (targets.length === 0) return;
+    if (swapRaf) {
+      cancelAnimationFrame(swapRaf);
+      swapRaf = null;
+    }
+    targets.forEach(el => el.classList.remove('content-swap-in'));
+    swapRaf = requestAnimationFrame(() => {
+      swapRaf = null;
+      targets.forEach(el => {
+        if (el.classList.contains('hidden')) return;
+        el.classList.add('content-swap-in');
+        const done = () => el.classList.remove('content-swap-in');
+        el.addEventListener('animationend', done, { once: true });
+        setTimeout(done, 190);
+      });
+    });
   }
 
   function setCollapsibleCard(containerId, innerCardClass, innerHtml, onMounted) {
@@ -546,6 +583,11 @@
       clearTimeout(prevTimer);
       chartClearTimers.delete(containerId);
     }
+    const prevRaf = chartOpenRafs.get(containerId);
+    if (prevRaf) {
+      cancelAnimationFrame(prevRaf);
+      chartOpenRafs.delete(containerId);
+    }
 
     if (!innerHtml) {
       if (container.classList.contains('is-open')) {
@@ -555,7 +597,7 @@
           if (!container.classList.contains('is-open')) {
             container.innerHTML = '';
           }
-        }, 215);
+        }, 200);
         chartClearTimers.set(containerId, t);
       } else {
         container.innerHTML = '';
@@ -567,8 +609,11 @@
     if (typeof onMounted === 'function') onMounted();
 
     if (!container.classList.contains('is-open')) {
-      void container.offsetHeight;
-      container.classList.add('is-open');
+      const raf = requestAnimationFrame(() => {
+        chartOpenRafs.delete(containerId);
+        container.classList.add('is-open');
+      });
+      chartOpenRafs.set(containerId, raf);
     }
   }
 
@@ -1608,20 +1653,38 @@
       }
     }
 
-    const entries = [];
+    const rawEntries = [];
     if (Array.isArray(c.grammyEntries) && c.grammyEntries.length > 0) {
       c.grammyEntries.forEach(e => {
         if (e && e.category) {
-          entries.push({ category: e.category, work: e.work || '', won: Boolean(e.won) });
+          rawEntries.push({ category: e.category, work: e.work || '', won: Boolean(e.won) });
         }
       });
     } else if (Array.isArray(c.grammyHighlights) && c.grammyHighlights.length > 0) {
       c.grammyHighlights.forEach(h => {
         const m = String(h).match(/^(.+?)\s*\((获奖|提名)\)\s*$/);
-        if (m) entries.push({ category: m[1].trim(), work: '', won: m[2] === '获奖' });
-        else entries.push({ category: String(h).trim(), work: '', won: gWins > 0 });
+        if (m) rawEntries.push({ category: m[1].trim(), work: '', won: m[2] === '获奖' });
+        else rawEntries.push({ category: String(h).trim(), work: '', won: gWins > 0 });
       });
     }
+
+    // Defensive dedup matching C# MergeGrammyEntries (absorb workless duplicate when same category+won has a work)
+    const normCatKey = (s) => String(s || '').trim().toLowerCase().replace(/\s*\/\s*/g, '/').replace(/\s+/g, ' ');
+    const normWorkKey = (s) => String(s || '').trim().toLowerCase().replace(/[^a-z0-9\u4e00-\u9fff]+/g, ' ').trim();
+    const seenKeys = new Set();
+    const pass1 = [];
+    rawEntries.forEach(e => {
+      const ck = normCatKey(e.category);
+      const wk = normWorkKey(e.work);
+      const dk = `${ck}|${wk}`;
+      if (!seenKeys.has(dk)) {
+        seenKeys.add(dk);
+        pass1.push({ ...e, _ck: ck, _wk: wk });
+      }
+    });
+    const catsWithWork = new Set();
+    pass1.forEach(e => { if (e._wk) catsWithWork.add(`${e._ck}|${e.won}`); });
+    const entries = pass1.filter(e => e._wk || !catsWithWork.has(`${e._ck}|${e.won}`));
 
     const trophySvg = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M6 9H4.5a2.5 2.5 0 0 1 0-5H6"/><path d="M18 9h1.5a2.5 2.5 0 0 0 0-5H18"/><path d="M4 22h16"/><path d="M10 14.66V17c0 .55-.47.98-.97 1.21C7.85 18.75 7 20.24 7 22"/><path d="M14 14.66V17c0 .55.47.98.97 1.21C16.15 18.75 17 20.24 17 22"/><path d="M18 2H6v7a6 6 0 0 0 12 0V2Z"/></svg>`;
     const hasWins = gWins > 0;
@@ -1673,8 +1736,103 @@
     card.classList.remove('hidden');
   }
 
+  function renderGmaCard(c, th) {
+    const card = $('gmaCard');
+    const panel = $('gmaPanel');
+    const cerTag = $('gmaCeremonyTag');
+    if (!card || !panel) return;
+
+    const gWins = (c && c.gmaWins) || 0;
+    const gNoms = (c && c.gmaNominations) || 0;
+    const pass = gWins > 0 || (th.showGrammyNominations !== false && gNoms > 0);
+    const shouldShow = Boolean(c && (gWins > 0 || gNoms > 0) && (showHiddenCritics || pass));
+    if (!shouldShow) {
+      panel.innerHTML = '';
+      card.classList.add('hidden');
+      if (cerTag) cerTag.classList.add('hidden');
+      return;
+    }
+
+    if (cerTag) {
+      const cerParts = [];
+      if (c.gmaCeremony) cerParts.push(`第 ${c.gmaCeremony} 届`);
+      if (c.gmaYear) cerParts.push(`${c.gmaYear}`);
+      if (cerParts.length > 0) {
+        cerTag.textContent = cerParts.join(' · ');
+        cerTag.classList.remove('hidden');
+      } else {
+        cerTag.textContent = '';
+        cerTag.classList.add('hidden');
+      }
+    }
+
+    const entries = Array.isArray(c.gmaEntries)
+      ? c.gmaEntries.filter(e => e && e.category).map(e => ({
+          category: e.category,
+          work: e.work || '',
+          recipient: e.recipient || '',
+          won: Boolean(e.won)
+        }))
+      : [];
+
+    const trophySvg = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M6 9H4.5a2.5 2.5 0 0 1 0-5H6"/><path d="M18 9h1.5a2.5 2.5 0 0 0 0-5H18"/><path d="M4 22h16"/><path d="M10 14.66V17c0 .55-.47.98-.97 1.21C7.85 18.75 7 20.24 7 22"/><path d="M14 14.66V17c0 .55.47.98.97 1.21C16.15 18.75 17 20.24 17 22"/><path d="M18 2H6v7a6 6 0 0 0 12 0V2Z"/></svg>`;
+    const hasWins = gWins > 0;
+    const sumTitle = c.gmaAlbumOfYearWin ? '年度专辑得主'
+      : c.gmaMandarinAlbumWin ? '最佳华语专辑得主'
+      : hasWins ? `获奖 ${gWins} 项`
+      : `获得 ${gNoms} 项入围`;
+    const sumSub = hasWins
+      ? (gNoms > 0 ? `共 ${gNoms} 项官方入围` : '台湾金曲奖官方奖项')
+      : (c.gmaBestAlbumNom ? '含年度/最佳专辑重磅入围' : '台湾金曲奖官方入围');
+    const kpiVal = hasWins ? gWins : gNoms;
+    const kpiUnit = hasWins ? '奖' : '提';
+
+    const COLLAPSED_MAX = 5;
+    const canExpand = entries.length > COLLAPSED_MAX;
+    const shownEntries = (gmaExpanded || !canExpand) ? entries : entries.slice(0, COLLAPSED_MAX);
+
+    const isMajorAlbumCat = (cat) => /(?:年度专辑|最佳华语专辑|最佳国语专辑|最佳流行音乐演唱专辑|最佳演唱专辑|最佳台语专辑|最佳客语专辑|最佳原住民语专辑)/.test(cat);
+
+    const rowsHtml = shownEntries.map(e => {
+      const showStar = e.won && isMajorAlbumCat(e.category);
+      const catText = `${showStar ? '<span class="grammy-star">★</span>' : ''}${escapeHtml(e.category)}`;
+      const subParts = [];
+      if (e.work) subParts.push(`《${e.work}》`);
+      if (e.recipient) subParts.push(e.recipient);
+      const workHtml = subParts.length > 0 ? `<span class="grammy-work">${escapeHtml(subParts.join(' · '))}</span>` : '';
+      const badgeCls = e.won ? 'win' : 'nom';
+      const badgeTxt = e.won ? '获奖' : '入围';
+      return `<div class="grammy-row ${e.won ? 'is-win' : ''}">
+        <div class="grammy-row-main">
+          <span class="grammy-cat">${catText}</span>
+          ${workHtml}
+        </div>
+        <span class="grammy-badge ${badgeCls}">${badgeTxt}</span>
+      </div>`;
+    }).join('');
+
+    const expandHtml = canExpand
+      ? `<button class="grammy-expand-btn" data-action="toggle-gma">${gmaExpanded ? '收起' : `展开全部 ${entries.length} 项`}</button>`
+      : '';
+
+    panel.innerHTML = `
+      <div class="grammy-summary ${hasWins ? 'has-wins' : ''}">
+        <div class="grammy-sum-left">
+          <div class="grammy-trophy ${hasWins ? 'win' : ''}">${trophySvg}</div>
+          <div class="grammy-sum-text">
+            <span class="grammy-sum-title">${escapeHtml(sumTitle)}</span>
+            <span class="grammy-sum-sub">${escapeHtml(sumSub)}</span>
+          </div>
+        </div>
+        <div class="grammy-kpi ${hasWins ? 'win' : ''}">${kpiVal}<span class="grammy-kpi-unit">${kpiUnit}</span></div>
+      </div>
+      ${entries.length > 0 ? `<div class="grammy-rows">${rowsHtml}</div>` : ''}
+      ${expandHtml}`;
+    card.classList.remove('hidden');
+  }
+
   function renderCritics(c, isLoading, th, lm, ta) {
-    const sig = JSON.stringify({ c, lm, ta, isLoading, th, showHiddenCritics, yearEndExpanded, decadeListsExpanded, bb200ChartExpanded, activeYearEndChart, activeSingleChart, activeSingleYearEndChart, certBreakdownExpanded, grammyExpanded });
+    const sig = JSON.stringify({ c, lm, ta, isLoading, th, showHiddenCritics, yearEndExpanded, decadeListsExpanded, bb200ChartExpanded, activeYearEndChart, activeSingleChart, activeSingleYearEndChart, certBreakdownExpanded, grammyExpanded, gmaExpanded });
     if (sig === lastCriticsSig) return;
     lastCriticsSig = sig;
 
@@ -1815,6 +1973,13 @@
         honors.push({ cls: 'accent', text: '格莱美年度专辑' });
       } else if (c.grammyWins && c.grammyWins > 0) {
         honors.push({ cls: '', text: `格莱美 ${c.grammyWins} 奖` });
+      }
+      if (c.gmaAlbumOfYearWin) {
+        honors.push({ cls: 'accent', text: '金曲奖年度专辑' });
+      } else if (c.gmaMandarinAlbumWin) {
+        honors.push({ cls: 'accent', text: '金曲最佳华语专辑' });
+      } else if (c.gmaWins && c.gmaWins > 0) {
+        honors.push({ cls: '', text: `金曲奖 ${c.gmaWins} 奖` });
       }
       if (c.mtc2000sRank && (showHiddenCritics || c.mtc2000sRank <= th.maxAoty2010sRank)) {
         honors.push({ cls: 'tint', text: `MTC 00s · #${c.mtc2000sRank}` });
@@ -2479,7 +2644,10 @@
     const hasGrammy = Boolean(c && ((c.grammyWins || 0) > 0 || (th.showGrammyNominations !== false && (c.grammyNominations || 0) > 0)));
     renderGrammyCard(c, th);
 
-    const hasAnything = visibleCriticTiles.length > 0 || visibleCommTiles.length > 0 || singleTiles.length > 0 || hasGrammy || decRows.length > 0 || yeRows.length > 0 || honors.length > 0 || hasRs500;
+    const hasGma = Boolean(c && ((c.gmaWins || 0) > 0 || (th.showGrammyNominations !== false && (c.gmaNominations || 0) > 0)));
+    renderGmaCard(c, th);
+
+    const hasAnything = visibleCriticTiles.length > 0 || visibleCommTiles.length > 0 || singleTiles.length > 0 || hasGrammy || hasGma || decRows.length > 0 || yeRows.length > 0 || honors.length > 0 || hasRs500;
     $('noCriticsHint').classList.toggle('hidden', isLoading || hasAnything);
   }
 
@@ -2760,7 +2928,7 @@
     const verEl = $('appVersionInfo');
     if (verEl) {
       const info = appState.appInfo || {};
-      const ver = info.version ? `v${info.version}` : 'v1.2.0';
+      const ver = info.version ? `v${info.version}` : 'v1.4.0';
       const build = info.buildTimestamp ? ` · 构建 ${info.buildTimestamp}` : '';
       const wv = info.webView2Version ? ` · WebView2 ${info.webView2Version}` : '';
       verEl.textContent = `Sleeve Note ${ver}${build}${wv}`;
@@ -2777,7 +2945,7 @@
     const settingsBtn = $('btnSettings');
     const u = appState.updateInfo || {};
     const status = u.status || 'idle';
-    const curVer = u.currentVersion || (appState.appInfo && appState.appInfo.version) || '1.2.0';
+    const curVer = u.currentVersion || (appState.appInfo && appState.appInfo.version) || '1.4.0';
     const latestLabel = u.latestTag || (u.latestVersion ? `v${u.latestVersion}` : '');
 
     if (settingsBtn) {
@@ -2859,6 +3027,7 @@
         if (b.aoty2010sCount > 0) parts.push(`AOTY 10s 十年榜（${b.aoty2010sCount}）`);
         if (b.decade2010sAlbums > 0) parts.push(`2010s 媒体十年榜（${b.decade2010sPubs || 15} 刊 / ${b.decade2010sAlbums} 张）`);
         if (b.grammyCount > 0) parts.push(`格莱美精选（${b.grammyCount}）`);
+        if (b.gmaCount > 0) parts.push(`金曲奖（${b.gmaCount} 张）`);
         builtInEl.textContent = `已内置权威数据：${parts.join(' · ')}`;
         builtInEl.classList.remove('hidden');
       } else {
@@ -3203,6 +3372,15 @@
         render();
       });
     }
+    const gmaPanelEl = $('gmaPanel');
+    if (gmaPanelEl) {
+      gmaPanelEl.addEventListener('click', (e) => {
+        const tg = e.target.closest('[data-action="toggle-gma"]');
+        if (!tg) return;
+        gmaExpanded = !gmaExpanded;
+        render();
+      });
+    }
 
     $('yearEndSummary').addEventListener('click', () => {
       if ($('yearEndSummary').dataset.canExpand !== '1') return;
@@ -3237,6 +3415,7 @@
       activeSingleYearEndChart = null;
       certBreakdownExpanded = false;
       grammyExpanded = false;
+      gmaExpanded = false;
       render();
     });
     $('btnExitDemo').addEventListener('click', () => {
@@ -3599,6 +3778,7 @@
           activeSingleYearEndChart = null;
           certBreakdownExpanded = false;
           grammyExpanded = false;
+          gmaExpanded = false;
         } else if (nextTrackKey && nextTrackKey !== prevTrackKey) {
           activeSingleChart = null;
           activeSingleYearEndChart = null;
@@ -3610,7 +3790,8 @@
         renderOverridesStatus();
         renderUpdateStatus();
 
-        if (prevCollapsed && !nextCollapsed) {
+        const justExpanded = prevCollapsed && !nextCollapsed;
+        if (justExpanded) {
           clearTimeout(collapseExitTimer);
           activeCollapseSeq = null;
           playPanelEnter();
@@ -3618,18 +3799,15 @@
           clearTimeout(collapseExitTimer);
           activeCollapseSeq = null;
           const panel = $('mainPanel');
-          if (panel) panel.classList.remove('is-collapsing');
+          if (panel) panel.classList.remove('is-collapsing', 'panel-pre-enter');
           playEdgePillEnter();
         }
 
-        if (!nextCollapsed) {
+        if (!nextCollapsed && !justExpanded) {
           if (albumSwitched) {
-            triggerSectionSwap($('criticsCard'));
-            triggerSectionSwap($('commercialCard'));
-            triggerSectionSwap($('grammyCard'));
-            triggerSectionSwap($('singleCard'));
+            triggerSectionsSwap([$('criticsCard'), $('commercialCard'), $('grammyCard'), $('gmaCard'), $('singleCard')]);
           } else if (trackSwitched) {
-            triggerSectionSwap($('singleCard'));
+            triggerSectionsSwap([$('singleCard')]);
           }
         }
       } else if (msg.type === 'statsTick') {

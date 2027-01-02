@@ -28,7 +28,7 @@
   --group-bg: hsla(var(--album-h), calc(var(--album-s) * 0.24), 100%, 0.075);
   --group-hover: rgba(255, 255, 255, 0.06);
   --group-rim: inset 0 0 0 0.5px hsla(var(--album-h), calc(var(--album-s) * 0.55), 82%, 0.17);
-  --card-blur: blur(28px) saturate(1.65);
+  --card-blur: blur(18px) saturate(1.65);
   --surface-spec: none;
   --sheet: rgba(34, 34, 36, 0.96);
   --label: rgba(255, 255, 255, 0.94);
@@ -83,7 +83,7 @@ body[data-theme="light"] {
   --group-bg: rgba(255, 255, 255, 0.64);
   --group-hover: rgba(0, 0, 0, 0.03);
   --group-rim: inset 0 0 0 0.5px hsla(var(--album-h), calc(var(--album-s) * 0.42), 48%, 0.16), 0 1px 3px hsla(var(--album-h), calc(var(--album-s) * 0.30), 25%, 0.05);
-  --card-blur: blur(26px) saturate(1.70);
+  --card-blur: blur(18px) saturate(1.70);
   --surface-spec: none;
   --sheet: rgba(244, 244, 248, 0.97);
   --label: #1d1d1f;
@@ -135,7 +135,7 @@ body[data-theme="immersive"] {
   --group-bg: hsla(var(--album-h), calc(var(--album-s) * 0.24), 100%, 0.13);
   --group-hover: rgba(255, 255, 255, 0.10);
   --group-rim: inset 0 0 0 0.5px rgba(255, 255, 255, 0.20), 0 2px 10px rgba(0, 0, 0, 0.10);
-  --card-blur: blur(28px) saturate(1.80);
+  --card-blur: blur(18px) saturate(1.80);
   --surface-spec: none;
   --sheet: hsla(var(--album-h), calc(var(--album-s) * 0.50), 20%, 0.94);
   --label: #ffffff;
@@ -173,7 +173,7 @@ body[data-theme="immersive"] {
 }
 
 body[data-theme="immersive"] .art-backdrop {
-  filter: blur(86px) saturate(1.62) brightness(1.10);
+  filter: blur(66px) saturate(1.62) brightness(1.10);
 }
 
 * {
@@ -228,6 +228,8 @@ html, body {
   overflow: hidden;
   pointer-events: none;
   z-index: 0;
+  contain: strict;
+  transform: translateZ(0);
 }
 
 .art-backdrop {
@@ -239,9 +241,10 @@ html, body {
     radial-gradient(circle at 30% 92%, rgba(var(--accent-1), 0.28), transparent 60%);
   background-size: cover;
   background-position: center;
-  filter: blur(84px) saturate(1.78);
+  filter: blur(64px) saturate(1.78);
   opacity: var(--art-opacity);
-  transform: scale(1.22);
+  transform: scale(1.22) translateZ(0);
+  backface-visibility: hidden;
   transition: opacity 0.65s ease;
 }
 
@@ -370,9 +373,19 @@ html, body {
   height: 100%;
 }
 
+.panel.panel-pre-enter {
+  opacity: 0;
+  transform: translate3d(10px, 0, 0);
+  will-change: transform, opacity;
+}
+
+.shell.dock-left .panel.panel-pre-enter {
+  transform: translate3d(-10px, 0, 0);
+}
+
 .panel.panel-enter {
   will-change: transform, opacity;
-  animation: panelEnterRight 180ms cubic-bezier(0.22, 1, 0.36, 1) both;
+  animation: panelEnterRight 165ms cubic-bezier(0.22, 1, 0.36, 1) both;
 }
 
 .shell.dock-left .panel.panel-enter {
@@ -382,7 +395,7 @@ html, body {
 .panel.is-collapsing {
   will-change: transform, opacity;
   pointer-events: none;
-  animation: panelExitRight 110ms cubic-bezier(0.4, 0, 1, 1) both;
+  animation: panelExitRight 100ms cubic-bezier(0.4, 0, 1, 1) both;
 }
 
 .shell.dock-left .panel.is-collapsing {
@@ -390,12 +403,12 @@ html, body {
 }
 
 @keyframes panelEnterRight {
-  from { opacity: 0; transform: translate3d(14px, 0, 0); }
+  from { opacity: 0; transform: translate3d(10px, 0, 0); }
   to { opacity: 1; transform: translate3d(0, 0, 0); }
 }
 
 @keyframes panelEnterLeft {
-  from { opacity: 0; transform: translate3d(-14px, 0, 0); }
+  from { opacity: 0; transform: translate3d(-10px, 0, 0); }
   to { opacity: 1; transform: translate3d(0, 0, 0); }
 }
 
@@ -959,6 +972,7 @@ html, body {
   border-radius: 0;
   padding: 0;
   box-shadow: none;
+  contain: layout style;
 }
 
 .card-header {
@@ -1093,6 +1107,7 @@ html, body {
   backdrop-filter: var(--card-blur);
   -webkit-backdrop-filter: var(--card-blur);
   box-shadow: var(--group-rim);
+  contain: layout style;
   transition: box-shadow 0.5s ease;
 }
 
@@ -1249,22 +1264,32 @@ html, body {
   opacity: 0;
   margin-top: 0;
   pointer-events: none;
+  contain: layout style;
   transition:
-    grid-template-rows 200ms cubic-bezier(0.22, 1, 0.36, 1),
-    opacity 180ms cubic-bezier(0.22, 1, 0.36, 1),
-    margin-top 200ms cubic-bezier(0.22, 1, 0.36, 1);
+    grid-template-rows 180ms cubic-bezier(0.22, 1, 0.36, 1),
+    opacity 160ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 .chart-collapsible.is-open {
   grid-template-rows: 1fr;
   opacity: 1;
-  margin-top: 10px;
   pointer-events: auto;
 }
 
 .chart-collapsible > .chart-collapse-inner {
   overflow: hidden;
   min-height: 0;
+  padding-top: 0;
+  transform: translate3d(0, -6px, 0);
+  contain: layout style;
+  transition:
+    transform 180ms cubic-bezier(0.22, 1, 0.36, 1),
+    padding-top 180ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.chart-collapsible.is-open > .chart-collapse-inner {
+  padding-top: 10px;
+  transform: translate3d(0, 0, 0);
 }
 
 /* Apple Stocks-style expandable Billboard 200 trajectory card */
@@ -1457,6 +1482,7 @@ html, body {
   box-shadow: var(--group-rim);
   border-radius: 12px;
   overflow: hidden;
+  contain: layout style;
 }
 
 .grammy-summary {
@@ -1746,6 +1772,7 @@ body[data-theme="immersive"] .grammy-badge.win {
   border-radius: 12px;
   overflow: hidden;
   padding: 0 14px;
+  contain: layout style;
 }
 
 .ye-row {
@@ -2241,16 +2268,18 @@ input[type="range"]::-webkit-slider-thumb:hover {
   inset: 0;
   z-index: 20;
   background: rgba(0, 0, 0, 0.46);
-  backdrop-filter: blur(12px);
+  backdrop-filter: blur(6px);
+  -webkit-backdrop-filter: blur(6px);
+  will-change: opacity;
   display: flex;
   align-items: flex-end;
   padding: 10px;
-  animation: modalBackdropIn 180ms ease both;
+  animation: modalBackdropIn 160ms ease both;
 }
 
 .modal-backdrop.is-closing {
   pointer-events: none;
-  animation: modalBackdropOut 130ms ease both;
+  animation: modalBackdropOut 120ms ease both;
 }
 
 @keyframes modalBackdropIn {
@@ -2289,11 +2318,12 @@ input[type="range"]::-webkit-slider-thumb:hover {
   flex-direction: column;
   gap: 12px;
   box-shadow: 0 20px 44px rgba(0, 0, 0, 0.38);
-  animation: modalSheetIn 180ms cubic-bezier(0.22, 1, 0.36, 1) both;
+  will-change: transform, opacity;
+  animation: modalSheetIn 160ms cubic-bezier(0.22, 1, 0.36, 1) both;
 }
 
 .modal-backdrop.is-closing .modal-sheet {
-  animation: modalSheetOut 130ms cubic-bezier(0.4, 0, 1, 1) both;
+  animation: modalSheetOut 120ms cubic-bezier(0.4, 0, 1, 1) both;
 }
 
 .sheet-grabber {
@@ -2843,6 +2873,7 @@ body[data-theme="light"] .import-bar select option {
 }
 
 @media (prefers-reduced-motion: reduce) {
+  .panel.panel-pre-enter,
   .panel.panel-enter,
   .panel.is-collapsing,
   .edge-line-pill.pill-enter,
@@ -2860,6 +2891,7 @@ body[data-theme="light"] .import-bar select option {
   }
 
   .chart-collapsible,
+  .chart-collapsible > .chart-collapse-inner,
   .edge-line-pill,
   .tile-chevron {
     transition-duration: 0.01ms !important;

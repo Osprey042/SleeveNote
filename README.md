@@ -25,7 +25,7 @@
   - **Metacritic (MTC)**（含 Must-Hear 标记）、**滚石 500 大专辑（2023 版，500 专）**、**Pitchfork**（含 BNM / BNR）、**Rolling Stone**、**Slant Magazine**。
   - **AOTY 用户分**（内置 3,017 条同步分）、**RYM 用户分**（默认隐藏，可在设置中手动开启）、**MusicBrainz** 社区评分兜底。
   - **十年榜与年终榜**：MTC 00s 十年榜（50）、AOTY 10s 十年榜（50）、15 家媒体 2010s 十年榜（657 专）、AOTY 18 年年终聚合（900 条）、46 家欧美刊物 2011–2026 年终榜（10,130 专）。
-- **格莱美荣誉**：内置精选离线库（至 2026 第 68 届）并结合 Wikipedia 英文实时解析，严格排除拉丁格莱美/名人堂与未颁奖届次误判。
+- **格莱美荣誉 & 台湾金曲奖**：格莱美内置精选离线库（至 2026 第 68 届）并结合 Wikipedia 英文实时解析，严格排除拉丁格莱美/名人堂与未颁奖届次误判（并自动去重合并同奖项条目）；**台湾金曲奖**内置第 1–37 届（1990–2026）完整官方入围与得奖库，支持简繁体自动归一化与中英艺人/专辑别名匹配。
 - **专辑商业与销量**：
   - **Billboard 200**：历史周榜走势折线图（38,314 专）与年终榜（2,924 专，多年度支持折线图）。
   - **IFPI 全球专辑年榜**（142 专）、**RIAA 官方认证**（2,080 专 + 实时查询）。
@@ -49,7 +49,7 @@
 
 ### 5. 个人听歌统计、0.1 精度评分与档案备份
 - 个人数据统一存放在 `%LocalAppData%\AppleMusicCompanion\`（升级覆盖程序本体不会丢失数据）：
-  - `companion.db`：单曲/专辑/艺人播放次数、聆听时长、0.1 精度 10 分制评分与短评、乐评缓存（schema `v24`，Taylor Swift 等重录专辑/单曲与原版严格隔离）。
+  - `companion.db`：单曲/专辑/艺人播放次数、聆听时长、0.1 精度 10 分制评分与短评、乐评缓存（schema `v27`，Taylor Swift 等重录专辑/单曲与原版严格隔离）。
   - `aoty_overrides.json`：油猴同步与手动导入的 RYM / AOTY / ChartMasters 覆盖数据（优先级高于内置库）。
   - `live_metrics_cache.json`：Kworb / OCC / HDD 等实时榜单磁盘缓存（`v3`）。
   - `logs\app-YYYYMMDD.log`：按天滚动的运行诊断日志（保留 7 天，可在设置页或托盘右键菜单一键打开）。
@@ -60,16 +60,16 @@
 ## 安装与使用
 
 ### 方式一：Windows 安装包（推荐，支持控制面板卸载）
-从 [GitHub Releases](https://github.com/Osprey042/SleeveNote/releases) 下载 **`SleeveNote_v1.3.0_Setup_win-x64.exe`** 双击安装即可。
+从 [GitHub Releases](https://github.com/Osprey042/SleeveNote/releases) 下载 **`SleeveNote_v1.4.0_Setup_win-x64.exe`** 双击安装即可。
 - 基于 Inno Setup 6 构建，**免管理员权限**默认安装到当前用户目录，支持开始菜单、“应用和功能”标准卸载与覆盖升级。
 - 安装向导提供可选的**桌面快捷方式**与**开机自动启动**（静默驻留托盘）；卸载时自动清理开机自启项，并弹窗询问是否保留 `%LocalAppData%\AppleMusicCompanion\` 中的个人听歌数据与评分（默认保留）。
 - 若系统缺少 Microsoft Edge WebView2 Runtime，启动时会自动弹出中文引导并可一键前往微软官网下载。
 
 ### 方式二：便携免安装压缩包（解压即用）
-从 [GitHub Releases](https://github.com/Osprey042/SleeveNote/releases) 或 `release\` 目录获取 **`SleeveNote_v1.3.0_win-x64-standalone.zip`**，解压到独立文件夹后双击 **`SleeveNote.exe`** 即可运行。
+从 [GitHub Releases](https://github.com/Osprey042/SleeveNote/releases) 或 `release\` 目录获取 **`SleeveNote_v1.4.0_win-x64-standalone.zip`**，解压到独立文件夹后双击 **`SleeveNote.exe`** 即可运行。
 - 已内置完整的 **.NET 8 Desktop Runtime**（`--self-contained true`），Windows 10 / 11 64 位系统开箱即用，无需额外安装 .NET 框架。
 - 包内自带 **`uninstall.cmd`**（调用 `uninstall.ps1`）一键卸载清理工具：可结束运行进程、清理开机自启注册表项，并交互询问是否保留个人听歌数据（默认保留）。
-- 若已安装 .NET 8 Desktop Runtime，也可选用体积更小的框架依赖版 `release\SleeveNote_v1.3.0_win-x64.zip`。
+- 若已安装 .NET 8 Desktop Runtime，也可选用体积更小的框架依赖版 `release\SleeveNote_v1.4.0_win-x64.zip`。
 
 > **公开 Beta 说明**：当前版本尚未进行商业代码签名。下载运行可能触发 Windows SmartScreen 未知发布者提示，可通过随附的 `release\SHA256SUMS.txt` 核对安装包、压缩包与 `SleeveNote.exe` 哈希后选择“仍要运行”。
 
@@ -108,4 +108,4 @@ winget install Microsoft.DotNet.SDK.8
 - `sync_spotify_daily.ps1` / `sync_kworb_artists.ps1`：Spotify 全球日榜索引与 Kworb 艺人索引
 - `sync_melon_charts.ps1`：Melon 历史月榜与年终榜
 - `sync_bbjapan_charts.ps1`：Billboard Japan Hot 100 历史周榜与年终榜
-- `sync_ifpi_charts.ps1` / `sync_riaa_albums.ps1` / `sync_rs500_2023.ps1` / `sync_yearends.ps1` / `sync_decade_2010s.ps1` / `sync_user_scores.ps1`
+- `sync_ifpi_charts.ps1` / `sync_riaa_albums.ps1` / `sync_rs500_2023.ps1` / `sync_yearends.ps1` / `sync_decade_2010s.ps1` / `sync_user_scores.ps1` / `sync_gma_awards.ps1`
