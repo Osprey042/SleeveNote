@@ -94,13 +94,6 @@ winget install Microsoft.DotNet.SDK.8
 .\build.ps1 -Mode release -SelfContained -RequireInstaller # 强制要求生成 Inno Setup 安装包（CI 使用）
 ```
 
-### 发布前实机验收清单（人工确认）
-自动化测试（`tests\SmokeTests`）已覆盖重录隔离、榜单匹配、SQLite 与请求头规范
-- [ ] Apple Music / Spotify / QQ音乐 / 网易云音乐 / 汽水音乐 / 酷狗音乐 / 酷我音乐七端切歌自动跟随与高 DPI 贴边（含桌面歌词窗过滤与缺失专辑反查）
-- [ ] 侧边栏点击/悬停唤起收缩、折线图展开、弹窗抽屉与切歌 GPU 动效流畅无闪烁
-- [ ] 最小化到托盘与左键单击恢复、边缘细线悬停展开
-- [ ] 油猴脚本 `127.0.0.1:47832` 回环同步与设置页「打开运行日志 / 复制诊断信息」
-- [ ] 断网或超时场景下离线库回退与 toast 重试提示
 
 ### 离线榜单库更新脚本（`scripts/`）
 仓库内提供各榜单离线库的同步构建脚本，可按需重新抓取更新 `Data\` 下的 JSON 数据：
