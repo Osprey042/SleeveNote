@@ -19,7 +19,7 @@ if ([string]::IsNullOrWhiteSpace($OutPath)) {
     $OutPath = Join-Path $scriptDir "..\Data\kr_awards.json"
 }
 
-$UserAgent = "SleeveNote/1.5.0 (https://github.com/Osprey042/SleeveNote; data-sync)"
+$UserAgent = "SleeveNote/1.5.1 (https://github.com/Osprey042/SleeveNote; data-sync)"
 
 function Invoke-WikiParse([string]$Lang, [string]$Title, [string]$Section = "") {
     $url = "https://$Lang.wikipedia.org/w/api.php?action=parse&prop=text&format=json&redirects=1&page=" + [Uri]::EscapeDataString($Title)

@@ -847,5 +847,28 @@ Test("Offline kr_awards.json and jp_awards.json pass hygiene and dedup checks", 
     }
 });
 
+// 29. HTML structure sanity (balanced container tags & zero duplicate IDs)
+Test("wwwroot/index.html has balanced layout tags and unique element IDs", () =>
+{
+    var htmlPath = Path.Combine(AppContext.BaseDirectory, "wwwroot", "index.html");
+    Assert(File.Exists(htmlPath), $"Missing index.html at {htmlPath}");
+    var html = File.ReadAllText(htmlPath);
+    foreach (var tag in new[] { "section", "div", "main", "header", "button" })
+    {
+        int opens = System.Text.RegularExpressions.Regex.Matches(html, $@"<{tag}\b", System.Text.RegularExpressions.RegexOptions.IgnoreCase).Count;
+        int closes = System.Text.RegularExpressions.Regex.Matches(html, $@"</{tag}>", System.Text.RegularExpressions.RegexOptions.IgnoreCase).Count;
+        Assert(opens == closes, $"Unbalanced <{tag}> tags in index.html: open={opens}, close={closes}");
+    }
+    var idMatches = System.Text.RegularExpressions.Regex.Matches(html, @"\bid=""([^""]+)""", System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+    var seenIds = new HashSet<string>(StringComparer.Ordinal);
+    var dupIds = new List<string>();
+    foreach (System.Text.RegularExpressions.Match m in idMatches)
+    {
+        var id = m.Groups[1].Value;
+        if (!seenIds.Add(id)) dupIds.Add(id);
+    }
+    Assert(dupIds.Count == 0, $"Duplicate IDs in index.html: {string.Join(", ", dupIds)}");
+});
+
 Console.WriteLine($"SmokeTests summary: {passed} passed, {failed} failed.");
 return failed == 0 ? 0 : 1;

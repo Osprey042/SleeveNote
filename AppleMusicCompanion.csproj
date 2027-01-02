@@ -11,7 +11,7 @@
     <RootNamespace>AppleMusicCompanion</RootNamespace>
     <ApplicationManifest>app.manifest</ApplicationManifest>
     <NoWarn>$(NoWarn);WFAC010</NoWarn>
-    <Version>1.5.0</Version>
+    <Version>1.5.1</Version>
     <ApplicationIcon>Assets\app.ico</ApplicationIcon>
     <BuildTimestamp Condition="'$(BuildTimestamp)' == ''">$([System.DateTime]::Now.ToString('yyyyMMdd-HHmm'))</BuildTimestamp>
     <DefaultItemExcludes>$(DefaultItemExcludes);tests\**;release\**;dist\**</DefaultItemExcludes>
