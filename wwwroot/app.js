@@ -16,7 +16,8 @@
     showRymScore: false,
     showCertifiedSalesFallback: false,
     showGrammyNominations: true,
-    showGmaNominations: true
+    showGmaNominations: true,
+    showEastAsianAwardNominations: true
   };
 
   function makeVinylCover(c1, c2, c3, initials) {
@@ -451,6 +452,53 @@
       },
       albumRating: { score: 9.8, note: '华语流行划时代神专，第13届金曲奖五项大奖横扫' },
       trackRating: { score: 9.5, note: '古巴比伦汉摩拉比法典，旋律记忆点永恒' }
+    },
+    {
+      nowPlaying: {
+        isConnected: true,
+        isPlaying: true,
+        status: 'Playing',
+        trackKey: '藤井風::きらり',
+        albumKey: '藤井風::love all serve all',
+        artistKey: '藤井風',
+        title: 'きらり',
+        artist: '藤井風',
+        album: 'LOVE ALL SERVE ALL',
+        releaseYear: 2022,
+        albumTrackCount: 11,
+        positionSeconds: 78,
+        durationSeconds: 231,
+        artworkDataUrl: makeVinylCover('#3d8b6e', '#1e4a44', '#0d1e20', 'LASA'),
+        artworkRemoteUrl: null
+      },
+      palette: [[61, 139, 110], [34, 86, 76], [16, 36, 36]],
+      critics: {
+        primaryGenre: 'J-Pop',
+        subgenres: ['R&B', 'Funk', 'Soul'],
+        jpAwardWins: 2,
+        jpAwardNominations: 3,
+        jpAwardMajorWin: true,
+        jpAwardEntries: [
+          { award: 'MAJ', ceremony: 1, year: 2025, category: '最优秀专辑赏', won: true, major: true },
+          { award: 'CDSA', ceremony: 15, year: 2023, category: '大赏〈赤〉', won: true, major: true },
+          { award: 'MAJ', ceremony: 2, year: 2026, category: '最优秀长青热门专辑赏', won: false, major: false }
+        ]
+      },
+      trackAccolades: {
+        isJapaneseTrack: true,
+        jpSingleAwards: []
+      },
+      stats: {
+        trackPlayCount: 24,
+        trackListenSeconds: 5544,
+        albumPlayCount: 96,
+        albumListenSeconds: 22100,
+        albumTracksHeard: 11,
+        albumTotalTracks: 11,
+        todayListenSeconds: 920
+      },
+      albumRating: { score: 9.0, note: '日本 CD 店大赏 + 首届 MAJ 年度最佳专辑双料得主' },
+      trackRating: { score: 8.9, note: '轻盈律动与钢琴编配百听不厌' }
     }
   ];
 
@@ -487,6 +535,8 @@
   let certBreakdownExpanded = false;
   let grammyExpanded = false;
   let gmaExpanded = false;
+  let krAwardsExpanded = false;
+  let jpAwardsExpanded = false;
   let demoMode = false;
   let demoIndex = 0;
   let archiveData = null;
@@ -1965,8 +2015,185 @@
     card.classList.remove('hidden');
   }
 
+  const AWARD_META = {
+    KMA:  { name: '韩国大众音乐赏', short: 'KMA',   order: 1 },
+    GDA:  { name: '金唱片奖',       short: '金唱片', order: 2 },
+    MMA:  { name: '甜瓜音乐奖',     short: 'MMA',   order: 3 },
+    MAMA: { name: 'MAMA 大赏',      short: 'MAMA',  order: 4 },
+    CDSA: { name: '日本 CD 店大赏', short: 'CD店',  order: 1 },
+    JRA:  { name: '日本唱片大赏',   short: '唱片赏', order: 2 },
+    MAJ:  { name: 'MAJ 日本音乐奖', short: 'MAJ',   order: 3 }
+  };
+
+  function getAwardShortLabel(code) {
+    return (AWARD_META[code] && AWARD_META[code].short) || code || '';
+  }
+
+  function getAwardFullName(code) {
+    return (AWARD_META[code] && AWARD_META[code].name) || code || '';
+  }
+
+  function buildRegionalEntrySub(e) {
+    const parts = [getAwardFullName(e.award)];
+    if (e.ceremony > 0) parts.push(`第 ${e.ceremony} 届`);
+    if (e.year > 0) parts.push(`${e.year}`);
+    return parts.filter(Boolean).join(' · ');
+  }
+
+  function getRegionalBadgeText(e) {
+    if (e.won) return '获奖';
+    if (e.award === 'CDSA' && /入赏/.test(e.category || '')) return '入赏';
+    if (e.award === 'JRA' && /优秀作品/.test(e.category || '')) return '入围';
+    return '入围';
+  }
+
+  function renderRegionalAwardCard(cfg) {
+    const card = $(cfg.cardId);
+    const panel = $(cfg.panelId);
+    const tagEl = $(cfg.tagId);
+    if (!card || !panel) return false;
+
+    const rawEntries = Array.isArray(cfg.entries) ? cfg.entries.filter(e => e && e.category) : [];
+    const wins = cfg.wins || rawEntries.filter(e => e.won).length;
+    const noms = cfg.noms || rawEntries.length;
+    const allowNoms = cfg.showNoms !== false;
+    const visibleEntries = allowNoms ? rawEntries : rawEntries.filter(e => e.won);
+    const pass = wins > 0 || (allowNoms && noms > 0);
+    const shouldShow = Boolean((wins > 0 || noms > 0) && (showHiddenCritics || pass));
+    if (!shouldShow) {
+      panel.innerHTML = '';
+      card.classList.add('hidden');
+      if (tagEl) { tagEl.textContent = ''; tagEl.classList.add('hidden'); }
+      return false;
+    }
+
+    if (tagEl) {
+      const distinctCodes = [];
+      for (const e of rawEntries) {
+        if (e.award && !distinctCodes.includes(e.award)) distinctCodes.push(e.award);
+      }
+      distinctCodes.sort((a, b) => ((AWARD_META[a] && AWARD_META[a].order) || 9) - ((AWARD_META[b] && AWARD_META[b].order) || 9));
+      const tagText = distinctCodes.map(getAwardShortLabel).filter(Boolean).join(' · ');
+      if (tagText) {
+        tagEl.textContent = tagText;
+        tagEl.classList.remove('hidden');
+      } else {
+        tagEl.textContent = '';
+        tagEl.classList.add('hidden');
+      }
+    }
+
+    const entries = showHiddenCritics ? rawEntries : visibleEntries;
+    const hasWins = wins > 0;
+    const majorWinEntry = rawEntries.find(e => e.won && e.major);
+    let sumTitle;
+    if (majorWinEntry) {
+      if (cfg.region === 'kr') {
+        sumTitle = majorWinEntry.category === '唱片大赏' ? '金唱片大赏得主' : '年度专辑大赏得主';
+      } else {
+        sumTitle = majorWinEntry.award === 'CDSA' ? 'CD 店大赏得主'
+          : majorWinEntry.award === 'JRA' ? '唱片大赏最佳专辑'
+          : 'MAJ 年度专辑得主';
+      }
+    } else if (hasWins) {
+      sumTitle = `获奖 ${wins} 项`;
+    } else {
+      sumTitle = `获得 ${noms} 项${cfg.region === 'jp' && rawEntries.every(e => e.award === 'CDSA') ? '入赏' : '入围'}`;
+    }
+
+    const sumSub = hasWins
+      ? (noms > wins ? `共 ${noms} 项官方荣誉与入围` : cfg.defaultSub)
+      : cfg.defaultNomSub;
+    const kpiVal = hasWins ? wins : noms;
+    const kpiUnit = hasWins ? '奖' : '提';
+    const trophySvg = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M6 9H4.5a2.5 2.5 0 0 1 0-5H6"/><path d="M18 9h1.5a2.5 2.5 0 0 0 0-5H18"/><path d="M4 22h16"/><path d="M10 14.66V17c0 .55-.47.98-.97 1.21C7.85 18.75 7 20.24 7 22"/><path d="M14 14.66V17c0 .55.47.98.97 1.21C16.15 18.75 17 20.24 17 22"/><path d="M18 2H6v7a6 6 0 0 0 12 0V2Z"/></svg>`;
+
+    const COLLAPSED_MAX = 5;
+    const canExpand = entries.length > COLLAPSED_MAX;
+    const shownEntries = (cfg.expanded || !canExpand) ? entries : entries.slice(0, COLLAPSED_MAX);
+
+    const rowsHtml = shownEntries.map(e => {
+      const showStar = Boolean(e.won && e.major);
+      const catText = `${showStar ? '<span class="grammy-star">★</span>' : ''}${escapeHtml(e.category)}`;
+      const subText = buildRegionalEntrySub(e);
+      const workHtml = subText ? `<span class="grammy-work">${escapeHtml(subText)}</span>` : '';
+      const badgeCls = e.won ? 'win' : 'nom';
+      const badgeTxt = getRegionalBadgeText(e);
+      return `<div class="grammy-row ${e.won ? 'is-win' : ''}">
+        <div class="grammy-row-main">
+          <span class="grammy-cat">${catText}</span>
+          ${workHtml}
+        </div>
+        <span class="grammy-badge ${badgeCls}">${badgeTxt}</span>
+      </div>`;
+    }).join('');
+
+    const expandHtml = canExpand
+      ? `<button class="grammy-expand-btn" data-action="${cfg.action}">${cfg.expanded ? '收起' : `展开全部 ${entries.length} 项`}</button>`
+      : '';
+
+    panel.innerHTML = `
+      <div class="grammy-summary ${hasWins ? 'has-wins' : ''}">
+        <div class="grammy-sum-left">
+          <div class="grammy-trophy ${hasWins ? 'win' : ''}">${trophySvg}</div>
+          <div class="grammy-sum-text">
+            <span class="grammy-sum-title">${escapeHtml(sumTitle)}</span>
+            <span class="grammy-sum-sub">${escapeHtml(sumSub)}</span>
+          </div>
+        </div>
+        <div class="grammy-kpi ${hasWins ? 'win' : ''}">${kpiVal}<span class="grammy-kpi-unit">${kpiUnit}</span></div>
+      </div>
+      ${entries.length > 0 ? `<div class="grammy-rows">${rowsHtml}</div>` : ''}
+      ${expandHtml}`;
+    card.classList.remove('hidden');
+    return true;
+  }
+
+  function renderSingleAwardsPanel(ta, th, hasTiles) {
+    const panel = $('singleAwardsPanel');
+    if (!panel) return false;
+    const raw = [];
+    if (ta && Array.isArray(ta.krSingleAwards)) raw.push(...ta.krSingleAwards);
+    if (ta && Array.isArray(ta.jpSingleAwards)) raw.push(...ta.jpSingleAwards);
+    const allowNoms = th.showEastAsianAwardNominations !== false;
+    const filtered = (showHiddenCritics || allowNoms) ? raw : raw.filter(e => e && e.won);
+    if (filtered.length === 0) {
+      panel.innerHTML = '';
+      panel.classList.add('hidden');
+      panel.classList.remove('is-standalone');
+      return false;
+    }
+
+    const sorted = [...filtered].sort((a, b) =>
+      (b.won ? 1 : 0) - (a.won ? 1 : 0)
+      || (b.major ? 1 : 0) - (a.major ? 1 : 0)
+      || (b.year || 0) - (a.year || 0)
+    );
+    const shown = sorted.slice(0, 8);
+    const rowsHtml = shown.map(e => {
+      const showStar = Boolean(e.won && e.major);
+      const catText = `${showStar ? '<span class="grammy-star">★</span>' : ''}${escapeHtml(e.category)}`;
+      const subText = buildRegionalEntrySub(e);
+      const workHtml = subText ? `<span class="grammy-work">${escapeHtml(subText)}</span>` : '';
+      const badgeCls = e.won ? 'win' : 'nom';
+      const badgeTxt = getRegionalBadgeText(e);
+      return `<div class="grammy-row ${e.won ? 'is-win' : ''}">
+        <div class="grammy-row-main">
+          <span class="grammy-cat">${catText}</span>
+          ${workHtml}
+        </div>
+        <span class="grammy-badge ${badgeCls}">${badgeTxt}</span>
+      </div>`;
+    }).join('');
+
+    panel.innerHTML = `<div class="grammy-rows">${rowsHtml}</div>`;
+    panel.classList.toggle('is-standalone', !hasTiles);
+    panel.classList.remove('hidden');
+    return true;
+  }
+
   function renderCritics(c, isLoading, th, lm, ta) {
-    const sig = JSON.stringify({ c, lm, ta, isLoading, th, showHiddenCritics, yearEndExpanded, decadeListsExpanded, bb200ChartExpanded, activeYearEndChart, activeSingleChart, activeSingleYearEndChart, certBreakdownExpanded, grammyExpanded, gmaExpanded });
+    const sig = JSON.stringify({ c, lm, ta, isLoading, th, showHiddenCritics, yearEndExpanded, decadeListsExpanded, bb200ChartExpanded, activeYearEndChart, activeSingleChart, activeSingleYearEndChart, certBreakdownExpanded, grammyExpanded, gmaExpanded, krAwardsExpanded, jpAwardsExpanded });
     if (sig === lastCriticsSig) return;
     lastCriticsSig = sig;
 
@@ -2114,6 +2341,16 @@
         honors.push({ cls: 'accent', text: '金曲最佳华语专辑' });
       } else if (c.gmaWins && c.gmaWins > 0) {
         honors.push({ cls: '', text: `金曲奖 ${c.gmaWins} 奖` });
+      }
+      if (c.krAwardMajorWin) {
+        honors.push({ cls: 'accent', text: '韩乐大赏专辑' });
+      } else if (c.krAwardWins && c.krAwardWins > 0) {
+        honors.push({ cls: '', text: `韩乐 ${c.krAwardWins} 奖` });
+      }
+      if (c.jpAwardMajorWin) {
+        honors.push({ cls: 'accent', text: '日乐大赏专辑' });
+      } else if (c.jpAwardWins && c.jpAwardWins > 0) {
+        honors.push({ cls: '', text: `日乐 ${c.jpAwardWins} 奖` });
       }
       if (c.mtc2000sRank && (showHiddenCritics || c.mtc2000sRank <= th.maxAoty2010sRank)) {
         honors.push({ cls: 'tint', text: `MTC 00s · #${c.mtc2000sRank}` });
@@ -2669,8 +2906,10 @@
 
     const singleCard = $('singleCard');
     const singleGrid = $('singleGrid');
+    let hasSingleAwards = false;
     if (singleCard && singleGrid) {
-      if (singleTiles.length > 0) {
+      hasSingleAwards = renderSingleAwardsPanel(ta, th, singleTiles.length > 0);
+      if (singleTiles.length > 0 || hasSingleAwards) {
         const hasOddSingleTail = singleTiles.length === 1 || (singleTiles.length % 2 === 1 && singleTiles.length >= 3);
         singleGrid.innerHTML = singleTiles
           .map((t, idx) => renderTileHtml(t, hasOddSingleTail && idx === singleTiles.length - 1))
@@ -2781,7 +3020,37 @@
     const hasGma = Boolean(c && ((c.gmaWins || 0) > 0 || (th.showGmaNominations !== false && (c.gmaNominations || 0) > 0)));
     renderGmaCard(c, th);
 
-    const hasAnything = visibleCriticTiles.length > 0 || visibleCommTiles.length > 0 || singleTiles.length > 0 || hasGrammy || hasGma || decRows.length > 0 || yeRows.length > 0 || honors.length > 0 || hasRs500;
+    const hasKrAwards = renderRegionalAwardCard({
+      region: 'kr',
+      cardId: 'krAwardsCard',
+      panelId: 'krAwardsPanel',
+      tagId: 'krAwardsTag',
+      action: 'toggle-kr-awards',
+      wins: c && c.krAwardWins,
+      noms: c && c.krAwardNominations,
+      entries: c && c.krAwardEntries,
+      showNoms: th.showEastAsianAwardNominations !== false,
+      expanded: krAwardsExpanded,
+      defaultSub: 'KMA / MMA / MAMA / 金唱片',
+      defaultNomSub: '韩国官方奖项入围'
+    });
+
+    const hasJpAwards = renderRegionalAwardCard({
+      region: 'jp',
+      cardId: 'jpAwardsCard',
+      panelId: 'jpAwardsPanel',
+      tagId: 'jpAwardsTag',
+      action: 'toggle-jp-awards',
+      wins: c && c.jpAwardWins,
+      noms: c && c.jpAwardNominations,
+      entries: c && c.jpAwardEntries,
+      showNoms: th.showEastAsianAwardNominations !== false,
+      expanded: jpAwardsExpanded,
+      defaultSub: 'CD 店大赏 / 日本唱片大赏 / MAJ',
+      defaultNomSub: '日本官方奖项入赏/入围'
+    });
+
+    const hasAnything = visibleCriticTiles.length > 0 || visibleCommTiles.length > 0 || singleTiles.length > 0 || hasSingleAwards || hasGrammy || hasGma || hasKrAwards || hasJpAwards || decRows.length > 0 || yeRows.length > 0 || honors.length > 0 || hasRs500;
     $('noCriticsHint').classList.toggle('hidden', isLoading || hasAnything);
   }
 
@@ -3055,6 +3324,7 @@
     $('setShowCertifiedFallback').checked = Boolean(th.showCertifiedSalesFallback);
     $('setShowGrammyNoms').checked = th.showGrammyNominations !== false;
     $('setShowGmaNoms').checked = th.showGmaNominations !== false;
+    $('setShowEastAsianAwardNoms').checked = th.showEastAsianAwardNominations !== false;
     $('setShowAlbumGenres').checked = s.showAlbumGenres !== false;
     $('setUseBuiltInUserEstimates').checked = s.useVerifiedUserScoreSnapshot !== false;
     $('setAutoHide').checked = s.autoHideWhenAppleMusicClosed !== false;
@@ -3163,6 +3433,12 @@
         if (b.decade2010sAlbums > 0) parts.push(`2010s 媒体十年榜（${b.decade2010sPubs || 15} 刊 / ${b.decade2010sAlbums} 张）`);
         if (b.grammyCount > 0) parts.push(`格莱美精选（${b.grammyCount}）`);
         if (b.gmaCount > 0) parts.push(`金曲奖（${b.gmaCount} 张）`);
+        if (b.krAwardsAlbumCount > 0 || b.krAwardsSingleCount > 0) {
+          parts.push(`韩国奖项（${b.krAwardsAlbumCount || 0} 专 / ${b.krAwardsSingleCount || 0} 曲）`);
+        }
+        if (b.jpAwardsAlbumCount > 0 || b.jpAwardsSingleCount > 0) {
+          parts.push(`日本奖项（${b.jpAwardsAlbumCount || 0} 专 / ${b.jpAwardsSingleCount || 0} 曲）`);
+        }
         builtInEl.textContent = `已内置权威数据：${parts.join(' · ')}`;
         builtInEl.classList.remove('hidden');
       } else {
@@ -3524,6 +3800,24 @@
         render();
       });
     }
+    const krAwardsPanelEl = $('krAwardsPanel');
+    if (krAwardsPanelEl) {
+      krAwardsPanelEl.addEventListener('click', (e) => {
+        const tg = e.target.closest('[data-action="toggle-kr-awards"]');
+        if (!tg) return;
+        krAwardsExpanded = !krAwardsExpanded;
+        render();
+      });
+    }
+    const jpAwardsPanelEl = $('jpAwardsPanel');
+    if (jpAwardsPanelEl) {
+      jpAwardsPanelEl.addEventListener('click', (e) => {
+        const tg = e.target.closest('[data-action="toggle-jp-awards"]');
+        if (!tg) return;
+        jpAwardsExpanded = !jpAwardsExpanded;
+        render();
+      });
+    }
 
     $('yearEndSummary').addEventListener('click', () => {
       if ($('yearEndSummary').dataset.canExpand !== '1') return;
@@ -3559,6 +3853,8 @@
       certBreakdownExpanded = false;
       grammyExpanded = false;
       gmaExpanded = false;
+      krAwardsExpanded = false;
+      jpAwardsExpanded = false;
       render();
     });
     $('btnExitDemo').addEventListener('click', () => {
@@ -3736,6 +4032,7 @@
       $('setShowCertifiedFallback').checked = DEFAULT_THRESHOLDS.showCertifiedSalesFallback;
       $('setShowGrammyNoms').checked = DEFAULT_THRESHOLDS.showGrammyNominations;
       $('setShowGmaNoms').checked = DEFAULT_THRESHOLDS.showGmaNominations;
+      $('setShowEastAsianAwardNoms').checked = DEFAULT_THRESHOLDS.showEastAsianAwardNominations;
     });
     $('btnOpenAotyList').addEventListener('click', () => {
       const val = $('importTargetSelect').value;
@@ -3816,7 +4113,8 @@
           showRymScore: $('setShowRymScore').checked,
           showCertifiedSalesFallback: $('setShowCertifiedFallback').checked,
           showGrammyNominations: $('setShowGrammyNoms').checked,
-          showGmaNominations: $('setShowGmaNoms').checked
+          showGmaNominations: $('setShowGmaNoms').checked,
+          showEastAsianAwardNominations: $('setShowEastAsianAwardNoms').checked
         }
       };
       appState.settings = updated;
@@ -3943,6 +4241,8 @@
           certBreakdownExpanded = false;
           grammyExpanded = false;
           gmaExpanded = false;
+          krAwardsExpanded = false;
+          jpAwardsExpanded = false;
         } else if (nextTrackKey && nextTrackKey !== prevTrackKey) {
           activeSingleChart = null;
           activeSingleYearEndChart = null;
@@ -3970,7 +4270,7 @@
         } else {
           if (!nextCollapsed && !justExpanded) {
             if (didAlbumSwap) {
-              triggerSectionsSwap([$('criticsCard'), $('commercialCard'), $('grammyCard'), $('gmaCard'), $('singleCard')]);
+              triggerSectionsSwap([$('criticsCard'), $('commercialCard'), $('grammyCard'), $('gmaCard'), $('krAwardsCard'), $('jpAwardsCard'), $('singleCard')]);
             } else if (didTrackSwap) {
               triggerSectionsSwap([$('singleCard')]);
             }

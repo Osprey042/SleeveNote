@@ -263,6 +263,10 @@ public sealed class OfflineRankingsService
     private readonly IndexedCatalog<UserScoreOfflineRecord> _builtInUserScores = new();
     private readonly IndexedCatalog<GrammyOfflineRecord> _grammy = new();
     private readonly IndexedCatalog<GmaOfflineRecord> _gma = new();
+    private readonly IndexedCatalog<RegionalAwardOfflineRecord> _krAlbumAwards = new();
+    private readonly IndexedCatalog<RegionalAwardOfflineRecord> _krSingleAwards = new();
+    private readonly IndexedCatalog<RegionalAwardOfflineRecord> _jpAlbumAwards = new();
+    private readonly IndexedCatalog<RegionalAwardOfflineRecord> _jpSingleAwards = new();
     private readonly IndexedCatalog<Bb200OfflineRecord> _bb200Runs = new();
     private readonly IndexedCatalog<Hot100RunOfflineRecord> _hot100Runs = new();
     private readonly IndexedCatalog<SpotifyDailyOfflineRecord> _spotifyDaily = new();
@@ -279,6 +283,10 @@ public sealed class OfflineRankingsService
     private readonly HashSet<string> _knownKoreanArtists = new(StringComparer.Ordinal);
     private readonly HashSet<string> _knownJapaneseArtists = new(StringComparer.Ordinal);
     private int _gmaUniqueCount;
+    private int _krAwardsAlbumUniqueCount;
+    private int _krAwardsSingleUniqueCount;
+    private int _jpAwardsAlbumUniqueCount;
+    private int _jpAwardsSingleUniqueCount;
     private int _melonUniqueCount;
     private int _bbJapanRunsUniqueCount;
     private int _bbJapanYearEndUniqueCount;
@@ -327,6 +335,8 @@ public sealed class OfflineRankingsService
             LoadList(Path.Combine(baseDir, "Data", "user_scores_snapshot.json"), _builtInUserScores, x => x.Artist, x => x.Album);
             LoadList(Path.Combine(baseDir, "Data", "grammy_albums.json"), _grammy, x => x.Artist, x => x.Album);
             LoadGmaAwards(Path.Combine(baseDir, "Data", "gma_albums.json"));
+            LoadRegionalAwards(Path.Combine(baseDir, "Data", "kr_awards.json"), _krAlbumAwards, _krSingleAwards, out _krAwardsAlbumUniqueCount, out _krAwardsSingleUniqueCount);
+            LoadRegionalAwards(Path.Combine(baseDir, "Data", "jp_awards.json"), _jpAlbumAwards, _jpSingleAwards, out _jpAwardsAlbumUniqueCount, out _jpAwardsSingleUniqueCount);
             LoadList(Path.Combine(baseDir, "Data", "bb200_runs.json"), _bb200Runs, x => x.Artist, x => x.Album);
             LoadList(Path.Combine(baseDir, "Data", "hot100_runs.json"), _hot100Runs, x => x.Artist, x => x.Track);
             LoadList(Path.Combine(baseDir, "Data", "spotify_daily_totals.json"), _spotifyDaily, x => x.Artist, x => x.Track);
@@ -775,6 +785,10 @@ public sealed class OfflineRankingsService
                     decade2010sAlbums = _decade2010sLists.Count,
                     grammyCount = _grammy.Count,
                     gmaCount = _gmaUniqueCount,
+                    krAwardsAlbumCount = _krAwardsAlbumUniqueCount,
+                    krAwardsSingleCount = _krAwardsSingleUniqueCount,
+                    jpAwardsAlbumCount = _jpAwardsAlbumUniqueCount,
+                    jpAwardsSingleCount = _jpAwardsSingleUniqueCount,
                     bb200Count = _bb200Runs.Count,
                     hot100RunsCount = _hot100Runs.Count,
                     spotifyDailyCount = _spotifyDaily.Count,
@@ -2853,8 +2867,230 @@ public sealed class OfflineRankingsService
         }
         catch (Exception ex)
         {
-            System.Diagnostics.Debug.WriteLine($"[OfflineRankings] Failed to load GMA awards: {ex.Message}");
+            AppLogger.Warn("OfflineRankings", $"Failed to load GMA awards: {ex.Message}");
         }
+    }
+
+    private static readonly Dictionary<char, char> JapaneseShinjitaiToSimplified = new()
+    {
+        ['楽'] = '乐', ['桜'] = '樱', ['沢'] = '泽', ['浜'] = '滨', ['広'] = '广', ['恵'] = '惠',
+        ['黒'] = '黑', ['聴'] = '听', ['読'] = '读', ['売'] = '卖', ['変'] = '变', ['気'] = '气',
+        ['絵'] = '绘', ['続'] = '续', ['総'] = '总', ['絶'] = '绝', ['経'] = '经', ['緑'] = '绿',
+        ['転'] = '转', ['軽'] = '轻', ['辺'] = '边', ['遅'] = '迟', ['酔'] = '醉', ['鉄'] = '铁',
+        ['録'] = '录', ['闘'] = '斗', ['騒'] = '骚', ['験'] = '验', ['髪'] = '发', ['鳴'] = '鸣',
+        ['歳'] = '岁', ['満'] = '满', ['滝'] = '瀑', ['渋'] = '涩', ['涙'] = '泪', ['焼'] = '烧',
+        ['煙'] = '烟', ['獣'] = '兽', ['発'] = '发', ['県'] = '县', ['芸'] = '艺',
+        ['薬'] = '药', ['処'] = '处', ['蛍'] = '萤', ['覚'] = '觉', ['観'] = '观', ['訳'] = '译',
+        ['証'] = '证', ['豊'] = '丰', ['賛'] = '赞', ['郷'] = '乡', ['釈'] = '释', ['鋭'] = '锐',
+        ['鍵'] = '键', ['閲'] = '阅', ['隠'] = '隐', ['雑'] = '杂', ['霊'] = '灵',
+        ['響'] = '响', ['頼'] = '赖', ['顔'] = '颜', ['顕'] = '显', ['類'] = '类', ['駆'] = '驱',
+        ['鶏'] = '鸡', ['黙'] = '默', ['齢'] = '龄', ['風'] = '风', ['師'] = '师', ['華'] = '华',
+        ['愛'] = '爱', ['嵐'] = '岚', ['夢'] = '梦', ['駅'] = '站', ['図'] = '图',
+        ['学'] = '学', ['声'] = '声', ['恋'] = '恋', ['実'] = '实', ['伝'] = '传',
+        ['仮'] = '假', ['価'] = '价', ['優'] = '优', ['団'] = '团', ['円'] = '圆', ['双'] = '双',
+        ['単'] = '单', ['厳'] = '严', ['暁'] = '晓', ['栄'] = '荣', ['糸'] = '丝', ['純'] = '纯',
+        ['紅'] = '红', ['銀'] = '银', ['長'] = '长', ['門'] = '门', ['陽'] = '阳',
+        ['龍'] = '龙', ['櫻'] = '樱', ['欅'] = '榉', ['達'] = '达', ['輝'] = '辉', ['聖'] = '圣',
+        ['麗'] = '丽', ['瀧'] = '泷', ['凜'] = '凛', ['斉'] = '齐', ['斎'] = '斋',
+        ['髙'] = '高', ['﨑'] = '崎', ['邉'] = '边', ['邊'] = '边', ['澤'] = '泽',
+        ['濱'] = '滨', ['廣'] = '广', ['國'] = '国', ['體'] = '体', ['號'] = '号', ['當'] = '当',
+        ['齒'] = '齿', ['歲'] = '岁', ['殘'] = '残', ['戰'] = '战', ['點'] = '点', ['萬'] = '万',
+        ['與'] = '与', ['爲'] = '为', ['對'] = '对', ['專'] = '专', ['東'] = '东', ['兩'] = '两',
+        ['書'] = '书', ['亞'] = '亚', ['會'] = '会', ['來'] = '来', ['倉'] = '仓', ['傳'] = '传',
+        ['島'] = '岛', ['鳥'] = '鸟', ['馬'] = '马', ['魚'] = '鱼', ['雲'] = '云', ['電'] = '电',
+        ['頭'] = '头', ['飛'] = '飞', ['鷗'] = '鸥'
+    };
+
+    internal static string NormalizeJapaneseKanjiToSimplified(string? input)
+    {
+        if (string.IsNullOrEmpty(input)) return string.Empty;
+        var folded = FoldFullWidth(input);
+        var sb = new System.Text.StringBuilder(folded.Length);
+        foreach (var ch in folded)
+        {
+            sb.Append(JapaneseShinjitaiToSimplified.TryGetValue(ch, out var mapped) ? mapped : ch);
+        }
+        return ToSimplifiedChinese(sb.ToString());
+    }
+
+    private static IEnumerable<string> ExpandRegionalAwardArtistVariants(string rawArtist, List<string>? aliases = null)
+    {
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        IEnumerable<string> Emit(string candidate)
+        {
+            if (string.IsNullOrWhiteSpace(candidate)) yield break;
+            var folded = FoldFullWidth(candidate).Trim();
+            if (seen.Add(folded)) yield return folded;
+
+            var simp = NormalizeJapaneseKanjiToSimplified(folded).Trim();
+            if (!string.IsNullOrWhiteSpace(simp) && seen.Add(simp)) yield return simp;
+
+            foreach (var v in ExtractBilingualArtistVariants(folded))
+            {
+                var vt = v.Trim();
+                if (!string.IsNullOrWhiteSpace(vt) && seen.Add(vt)) yield return vt;
+                var vs = NormalizeJapaneseKanjiToSimplified(vt).Trim();
+                if (!string.IsNullOrWhiteSpace(vs) && seen.Add(vs)) yield return vs;
+            }
+        }
+
+        foreach (var v in Emit(rawArtist)) yield return v;
+        if (aliases != null)
+        {
+            foreach (var al in aliases)
+            {
+                foreach (var v in Emit(al)) yield return v;
+            }
+        }
+    }
+
+    private static IEnumerable<string> ExpandRegionalAwardWorkVariants(string rawWork, List<string>? aliases, bool isAlbum)
+    {
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        IEnumerable<string> Emit(string candidate)
+        {
+            if (string.IsNullOrWhiteSpace(candidate)) yield break;
+            var folded = FoldFullWidth(candidate).Trim();
+            var cleaned = isAlbum
+                ? MetadataCleaner.CleanAlbumTitle(folded).Trim()
+                : MetadataCleaner.CleanTrackTitle(folded).Trim();
+
+            foreach (var s in new[] { cleaned, folded })
+            {
+                if (string.IsNullOrWhiteSpace(s)) continue;
+                if (seen.Add(s)) yield return s;
+                var simp = NormalizeJapaneseKanjiToSimplified(s).Trim();
+                if (!string.IsNullOrWhiteSpace(simp) && seen.Add(simp)) yield return simp;
+            }
+
+            // Split bilingual "Native (English)" or "English (Native)"
+            var paren = Regex.Match(cleaned, @"^(.+?)\s*[\(（]([^\)）]+)[\)）]\s*$");
+            if (paren.Success)
+            {
+                var outer = paren.Groups[1].Value.Trim();
+                var inner = paren.Groups[2].Value.Trim();
+                if (outer.Length >= 2)
+                {
+                    if (seen.Add(outer)) yield return outer;
+                    var os = NormalizeJapaneseKanjiToSimplified(outer).Trim();
+                    if (!string.IsNullOrWhiteSpace(os) && seen.Add(os)) yield return os;
+                }
+                if (inner.Length >= 2 && !Regex.IsMatch(inner, @"^(?:ep|album|single|ost|live|remix|ver\.?|version|deluxe|edition|part\s*\d+|pt\.?\s*\d+)$", RegexOptions.IgnoreCase))
+                {
+                    if (seen.Add(inner)) yield return inner;
+                    var ins = NormalizeJapaneseKanjiToSimplified(inner).Trim();
+                    if (!string.IsNullOrWhiteSpace(ins) && seen.Add(ins)) yield return ins;
+                }
+            }
+        }
+
+        foreach (var v in Emit(rawWork)) yield return v;
+        if (aliases != null)
+        {
+            foreach (var al in aliases)
+            {
+                foreach (var v in Emit(al)) yield return v;
+            }
+        }
+    }
+
+    private void LoadRegionalAwards(
+        string path,
+        IndexedCatalog<RegionalAwardOfflineRecord> albumCatalog,
+        IndexedCatalog<RegionalAwardOfflineRecord> singleCatalog,
+        out int albumUniqueCount,
+        out int singleUniqueCount)
+    {
+        albumUniqueCount = 0;
+        singleUniqueCount = 0;
+        if (!File.Exists(path)) return;
+        try
+        {
+            var payload = JsonSerializer.Deserialize<RegionalAwardsOfflinePayload>(File.ReadAllText(path), JsonOpts);
+            if (payload == null) return;
+
+            if (payload.Albums != null)
+            {
+                albumUniqueCount = payload.Albums.Count;
+                foreach (var rec in payload.Albums)
+                {
+                    if (string.IsNullOrWhiteSpace(rec.Artist) || string.IsNullOrWhiteSpace(rec.Album)) continue;
+                    var aVars = ExpandRegionalAwardArtistVariants(rec.Artist, rec.ArtistAliases).ToList();
+                    var wVars = ExpandRegionalAwardWorkVariants(rec.Album, rec.TitleAliases, isAlbum: true).ToList();
+                    foreach (var av in aVars)
+                    {
+                        foreach (var wv in wVars)
+                        {
+                            albumCatalog.Add(rec, av, wv);
+                        }
+                    }
+                }
+            }
+
+            if (payload.Singles != null)
+            {
+                singleUniqueCount = payload.Singles.Count;
+                foreach (var rec in payload.Singles)
+                {
+                    if (string.IsNullOrWhiteSpace(rec.Artist) || string.IsNullOrWhiteSpace(rec.Track)) continue;
+                    var aVars = ExpandRegionalAwardArtistVariants(rec.Artist, rec.ArtistAliases).ToList();
+                    var wVars = ExpandRegionalAwardWorkVariants(rec.Track, rec.TitleAliases, isAlbum: false).ToList();
+                    foreach (var av in aVars)
+                    {
+                        foreach (var wv in wVars)
+                        {
+                            singleCatalog.Add(rec, av, wv);
+                        }
+                    }
+                }
+            }
+        }
+        catch (Exception ex)
+        {
+            AppLogger.Warn("OfflineRankings", $"Failed to load regional awards from '{Path.GetFileName(path)}': {ex.Message}");
+        }
+    }
+
+    private static RegionalAwardOfflineRecord? FindInRegionalCatalog(
+        IndexedCatalog<RegionalAwardOfflineRecord> catalog,
+        string artist,
+        string work,
+        bool isAlbum)
+    {
+        if (string.IsNullOrWhiteSpace(work)) return null;
+        var aVars = ExpandRegionalAwardArtistVariants(artist).ToList();
+        var wVars = ExpandRegionalAwardWorkVariants(work, null, isAlbum).ToList();
+        foreach (var av in aVars)
+        {
+            foreach (var wv in wVars)
+            {
+                var hit = catalog.Find(av, wv);
+                if (hit != null) return hit;
+            }
+        }
+        return null;
+    }
+
+    public RegionalAwardOfflineRecord? FindKrAlbumAwards(string artist, string album)
+    {
+        lock (_lock) return FindInRegionalCatalog(_krAlbumAwards, artist, album, isAlbum: true);
+    }
+
+    public RegionalAwardOfflineRecord? FindKrSingleAwards(string artist, string track)
+    {
+        lock (_lock) return FindInRegionalCatalog(_krSingleAwards, artist, track, isAlbum: false);
+    }
+
+    public RegionalAwardOfflineRecord? FindJpAlbumAwards(string artist, string album)
+    {
+        lock (_lock) return FindInRegionalCatalog(_jpAlbumAwards, artist, album, isAlbum: true);
+    }
+
+    public RegionalAwardOfflineRecord? FindJpSingleAwards(string artist, string track)
+    {
+        lock (_lock) return FindInRegionalCatalog(_jpSingleAwards, artist, track, isAlbum: false);
     }
 
     public GmaOfflineRecord? FindGma(string artist, string album)
@@ -3066,9 +3302,13 @@ public sealed class OfflineRankingsService
             bbjYe = FindBbJapanYearEnd(artist, track);
         }
 
+        var krSingle = FindKrSingleAwards(artist, track);
+        var jpSingle = FindJpSingleAwards(artist, track);
+
         if (h100Run == null && spoDaily == null && h100 == null && ifpi == null
             && melonRun == null && (melonYe == null || melonYe.Count == 0)
-            && bbjRun == null && (bbjYe == null || bbjYe.Count == 0))
+            && bbjRun == null && (bbjYe == null || bbjYe.Count == 0)
+            && krSingle == null && jpSingle == null)
             return null;
 
         return new TrackChartAccolades
@@ -3082,14 +3322,16 @@ public sealed class OfflineRankingsService
             BbJapanRun = bbjRun,
             BbJapanYearEndRanks = bbjYe ?? new List<BbYearEndRankItem>(),
             IsKoreanTrack = isKorean,
-            IsJapaneseTrack = isJapanese
+            IsJapaneseTrack = isJapanese,
+            KrSingleAwards = krSingle?.Entries?.ToList() ?? new List<RegionalAwardEntry>(),
+            JpSingleAwards = jpSingle?.Entries?.ToList() ?? new List<RegionalAwardEntry>()
         };
     }
 
     private static readonly string[][] EastAsianArtistAliasGroups =
     {
-        // Korean artists (English / Hangul / common variants)
-        new[] { "BTS", "방탄소년단", "Bangtan Sonyeondan" },
+        // Korean artists (English / Hangul / Simplified Chinese / common variants)
+        new[] { "BTS", "방탄소년단", "Bangtan Sonyeondan", "防弹少年团" },
         new[] { "IU", "아이유" },
         new[] { "BLACKPINK", "블랙핑크" },
         new[] { "NewJeans", "뉴진스", "NJZ" },
@@ -3098,7 +3340,7 @@ public sealed class OfflineRankingsService
         new[] { "SEVENTEEN", "세븐틴" },
         new[] { "EXO", "엑소" },
         new[] { "BIGBANG", "빅뱅" },
-        new[] { "Girls' Generation", "소녀시대", "SNSD" },
+        new[] { "Girls' Generation", "소녀시대", "SNSD", "少女时代" },
         new[] { "Red Velvet", "레드벨벳" },
         new[] { "IVE", "아이브" },
         new[] { "LE SSERAFIM", "르세라핌" },
@@ -3184,12 +3426,31 @@ public sealed class OfflineRankingsService
         new[] { "NELL", "넬" },
         new[] { "HYUKOH", "혁오" },
         new[] { "SE SO NEON", "새소년" },
+        new[] { "Silica Gel", "실리카겔" },
+        new[] { "250", "이오공" },
+        new[] { "Beenzino", "빈지노" },
+        new[] { "Lee Chan-hyuk", "이찬혁" },
+        new[] { "The Black Skirts", "검정치마" },
+        new[] { "Jaurim", "자우림", "紫雨林" },
+        new[] { "Kiha & The Faces", "장기하와 얼굴들", "张基河与脸孔们" },
+        new[] { "Lang Lee", "이랑" },
+        new[] { "Mid-Air Thief", "공중도둑" },
+        new[] { "Sunwoo Jung-a", "선우정아" },
+        new[] { "f(x)", "에프엑스" },
+        new[] { "Kim Sawol", "김사월" },
+        new[] { "Chudahye Chagis", "추다혜차지스" },
+        new[] { "Danpyunsun and the Moments Ensemble", "단편선" },
+        new[] { "Lee Jin-ah", "이진아" },
+        new[] { "John Park", "존박" },
+        new[] { "Parannoul", "파란노을" },
+        new[] { "ATEEZ", "에이티즈" },
+        new[] { "PLAVE", "플레이브" },
 
-        // Japanese artists (Japanese / English / Romaji variants)
-        new[] { "米津玄師", "Kenshi Yonezu", "Yonezu Kenshi" },
-        new[] { "宇多田ヒカル", "Hikaru Utada", "Utada Hikaru" },
-        new[] { "藤井 風", "藤井風", "Fujii Kaze", "Kaze Fujii" },
-        new[] { "あいみょん", "Aimyon" },
+        // Japanese artists (Japanese / English / Romaji / Simplified Chinese variants)
+        new[] { "米津玄師", "米津玄师", "Kenshi Yonezu", "Yonezu Kenshi" },
+        new[] { "宇多田ヒカル", "宇多田光", "Hikaru Utada", "Utada Hikaru" },
+        new[] { "藤井 風", "藤井風", "藤井风", "Fujii Kaze", "Kaze Fujii" },
+        new[] { "あいみょん", "Aimyon", "爱缪" },
         new[] { "Official髭男dism", "Official HIGE DANdism", "Official Hige Dandism" },
         new[] { "Mrs. GREEN APPLE", "Mrs.GREEN APPLE" },
         new[] { "YOASOBI" },
@@ -3199,7 +3460,7 @@ public sealed class OfflineRankingsService
         new[] { "Creepy Nuts" },
         new[] { "星野源", "星野 源", "Gen Hoshino", "Hoshino Gen" },
         new[] { "椎名林檎", "Sheena Ringo", "Ringo Sheena" },
-        new[] { "東京事変", "Tokyo Incidents", "Tokyo Jihen" },
+        new[] { "東京事変", "东京事变", "Tokyo Incidents", "Tokyo Jihen" },
         new[] { "優里", "Yuuri" },
         new[] { "RADWIMPS" },
         new[] { "ONE OK ROCK" },
@@ -3209,25 +3470,25 @@ public sealed class OfflineRankingsService
         new[] { "milet" },
         new[] { "ヨルシカ", "Yorushika" },
         new[] { "ずっと真夜中でいいのに。", "ZUTOMAYO" },
-        new[] { "緑黄色社会", "Ryokuoushoku Shakai" },
+        new[] { "緑黄色社会", "绿黄色社会", "Ryokuoushoku Shakai" },
         new[] { "スピッツ", "Spitz" },
-        new[] { "サザンオールスターズ", "Southern All Stars" },
+        new[] { "サザンオールスターズ", "Southern All Stars", "南天群星" },
         new[] { "嵐", "ARASHI" },
         new[] { "Mr.Children" },
         new[] { "B'z" },
         new[] { "BUMP OF CHICKEN" },
         new[] { "SEKAI NO OWARI" },
         new[] { "サカナクション", "Sakanaction" },
-        new[] { "菅田将暉", "Masaki Suda" },
-        new[] { "中島みゆき", "Miyuki Nakajima" },
-        new[] { "山下達郎", "Tatsuro Yamashita" },
-        new[] { "竹内まりや", "Mariya Takeuchi" },
-        new[] { "松任谷由実", "Yumi Matsutoya", "荒井由実", "Yumi Arai" },
-        new[] { "坂本龍一", "Ryuichi Sakamoto" },
-        new[] { "青葉市子", "Ichiko Aoba" },
-        new[] { "安室奈美恵", "Namie Amuro" },
-        new[] { "浜崎あゆみ", "Ayumi Hamasaki" },
-        new[] { "西野カナ", "Kana Nishino" },
+        new[] { "菅田将暉", "菅田将晖", "Masaki Suda" },
+        new[] { "中島みゆき", "中岛美雪", "Miyuki Nakajima" },
+        new[] { "山下達郎", "山下达郎", "Tatsuro Yamashita" },
+        new[] { "竹内まりや", "竹内玛莉亚", "Mariya Takeuchi" },
+        new[] { "松任谷由実", "松任谷由实", "Yumi Matsutoya", "荒井由実", "Yumi Arai" },
+        new[] { "坂本龍一", "坂本龙一", "Ryuichi Sakamoto" },
+        new[] { "青葉市子", "青叶市子", "Ichiko Aoba" },
+        new[] { "安室奈美恵", "安室奈美惠", "Namie Amuro" },
+        new[] { "浜崎あゆみ", "滨崎步", "Ayumi Hamasaki" },
+        new[] { "西野カナ", "西野加奈", "Kana Nishino" },
         new[] { "乃木坂46", "Nogizaka46" },
         new[] { "AKB48" },
         new[] { "櫻坂46", "Sakurazaka46", "欅坂46", "Keyakizaka46" },
@@ -3294,7 +3555,32 @@ public sealed class OfflineRankingsService
         new[] { "松原みき", "Miki Matsubara" },
         new[] { "Fishmans", "フィッシュマンズ" },
         new[] { "Lamp" },
-        new[] { "Nujabes" }
+        new[] { "Nujabes" },
+        new[] { "相対性理論", "相对性理论", "Soutaiseiriron" },
+        new[] { "折坂悠太", "Yuta Orisaka" },
+        new[] { "坂本慎太郎", "Shintaro Sakamoto" },
+        new[] { "くるり", "Quruli" },
+        new[] { "Yellow Magic Orchestra", "YMO" },
+        new[] { "細野晴臣", "细野晴臣", "Haruomi Hosono" },
+        new[] { "大瀧詠一", "大泷咏一", "Eiichi Ohtaki" },
+        new[] { "松田聖子", "松田圣子", "Seiko Matsuda" },
+        new[] { "中森明菜", "Akina Nakamori" },
+        new[] { "尾崎豊", "尾崎丰", "Yutaka Ozaki" },
+        new[] { "玉置浩二", "Koji Tamaki" },
+        new[] { "安全地帯", "安全地带" },
+        new[] { "EXILE" },
+        new[] { "GLAY" },
+        new[] { "DREAMS COME TRUE" },
+        new[] { "倖田來未", "幸田来未", "Koda Kumi" },
+        new[] { "倉木麻衣", "仓木麻衣", "Mai Kuraki" },
+        new[] { "Suchmos" },
+        new[] { "水曜日のカンパネラ", "Wednesday Campanella" },
+        new[] { "ナンバーガール", "Number Girl" },
+        new[] { "君島大空", "Ohzora Kimishima" },
+        new[] { "柴田聡子", "Satoko Shibata" },
+        new[] { "HANA" },
+        new[] { "クリープハイプ", "CreepHyp" },
+        new[] { "ゲスの極み乙女" }
     };
 
     private static readonly Dictionary<string, string[]> EastAsianAliasMap = BuildEastAsianAliasMap();

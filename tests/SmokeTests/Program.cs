@@ -720,5 +720,132 @@ Test("CriticAggregatorService MergeManualOverrideOntoFresh preserves manual GMA 
         "Manual GMA win flags should be preserved");
 });
 
+// 22. Korean album awards bilingual matching (KMA / MMA / MAMA / GDA)
+Test("OfflineRankingsService matches Korean album awards across English and Hangul", () =>
+{
+    var bts = offline.FindKrAlbumAwards("방탄소년단", "Map of the Soul: 7");
+    Assert(bts != null && bts.MajorWin && bts.Wins >= 3, $"Expected BTS MOTS:7 >=3 wins incl. major, got {bts?.Wins}/{bts?.Noms}");
+    Assert(bts!.Entries.Any(e => e.Award == "GDA" && e.Won) && bts.Entries.Any(e => e.Award == "MMA" && e.Won) && bts.Entries.Any(e => e.Award == "MAMA" && e.Won),
+        "BTS MOTS:7 should contain GDA, MMA, and MAMA wins");
+
+    var iu = offline.FindKrAlbumAwards("아이유", "Lilac");
+    Assert(iu != null && iu.MajorWin && iu.Entries.Any(e => e.Award == "KMA" && e.Won),
+        $"Expected IU Lilac KMA+major win, got {iu?.Wins}/{iu?.Noms}");
+
+    var nj = offline.FindKrAlbumAwards("뉴진스", "Get Up");
+    Assert(nj != null && nj.Wins >= 1 && nj.Noms >= 3,
+        $"Expected NewJeans Get Up >=1 win and >=3 noms, got {nj?.Wins}/{nj?.Noms}");
+
+    var p250 = offline.FindKrAlbumAwards("250", "Ppong");
+    Assert(p250 != null && p250.MajorWin && p250.Entries.Any(e => e.Award == "KMA" && e.Category == "年度专辑" && e.Won),
+        "Expected 250 Ppong KMA Album of the Year win");
+});
+
+// 23. Korean single awards & cross-border MAJ matching via FindTrackChartAccolades
+Test("OfflineRankingsService matches Korean single awards including cross-border MAJ", () =>
+{
+    var aespa = offline.FindTrackChartAccolades("에스파", "Supernova");
+    Assert(aespa != null, "Expected accolades for aespa - Supernova");
+    Assert(aespa!.KrSingleAwards.Any(e => e.Award == "KMA" && e.Won)
+        && aespa.KrSingleAwards.Any(e => e.Award == "MMA" && e.Won)
+        && aespa.KrSingleAwards.Any(e => e.Award == "MAMA" && e.Won)
+        && aespa.KrSingleAwards.Any(e => e.Award == "GDA" && e.Won),
+        $"aespa Supernova should hold KMA+MMA+MAMA+GDA wins, got {aespa.KrSingleAwards.Count} entries");
+    Assert(aespa.JpSingleAwards.Any(e => e.Award == "MAJ" && e.Won),
+        "aespa Supernova should also match MAJ Best Song of Asia win");
+
+    var dynamite = offline.FindTrackChartAccolades("BTS", "Dynamite");
+    Assert(dynamite != null && dynamite.KrSingleAwards.Count >= 3,
+        $"Expected >=3 Korean single awards for BTS - Dynamite, got {dynamite?.KrSingleAwards.Count}");
+});
+
+// 24. Japanese album awards across Japanese, Simplified Chinese & Romaji
+Test("OfflineRankingsService matches Japanese album awards across JP, SC and Romaji", () =>
+{
+    var yonezuCn = offline.FindJpAlbumAwards("米津玄师", "STRAY SHEEP");
+    var yonezuEn = offline.FindJpAlbumAwards("Kenshi Yonezu", "STRAY SHEEP");
+    Assert(yonezuCn != null && yonezuEn != null && yonezuCn.MajorWin,
+        "Expected 米津玄師 STRAY SHEEP match via both Simplified Chinese and Romaji");
+    Assert(yonezuCn!.Entries.Any(e => e.Award == "CDSA" && e.Won),
+        "STRAY SHEEP should carry CDSA Grand Prize win");
+
+    var kazeCn = offline.FindJpAlbumAwards("藤井风", "LOVE ALL SERVE ALL");
+    Assert(kazeCn != null && kazeCn.MajorWin
+        && kazeCn.Entries.Any(e => e.Award == "CDSA" && e.Won)
+        && kazeCn.Entries.Any(e => e.Award == "MAJ" && e.Won),
+        "LOVE ALL SERVE ALL should carry both CDSA and MAJ wins");
+
+    var prema = offline.FindJpAlbumAwards("Fujii Kaze", "Prema");
+    Assert(prema != null && prema.Wins >= 2
+        && prema.Entries.Any(e => e.Award == "MAJ" && e.Won)
+        && prema.Entries.Any(e => e.Award == "JRA" && e.Won),
+        $"Prema should merge MAJ and JRA wins, got {prema?.Wins}/{prema?.Noms}");
+
+    var utadaCn = offline.FindJpAlbumAwards("宇多田光", "HEART STATION");
+    Assert(utadaCn != null && utadaCn.Entries.Any(e => e.Award == "CDSA"),
+        "Expected 宇多田ヒカル HEART STATION CDSA entry via Simplified Chinese alias");
+});
+
+// 25. Japanese single awards via FindTrackChartAccolades
+Test("OfflineRankingsService matches Japanese single awards (JRA / MAJ)", () =>
+{
+    var bbb = offline.FindTrackChartAccolades("Creepy Nuts", "Bling-Bang-Bang-Born");
+    Assert(bbb != null
+        && bbb.JpSingleAwards.Any(e => e.Award == "MAJ" && e.Won)
+        && bbb.JpSingleAwards.Any(e => e.Award == "JRA"),
+        "Expected Bling-Bang-Bang-Born to match MAJ + JRA");
+
+    var que = offline.FindTrackChartAccolades("Mrs. GREEN APPLE", "ケセラセラ");
+    Assert(que != null && que.JpSingleAwards.Any(e => e.Award == "JRA" && e.Won && e.Major),
+        "Expected ケセラセラ JRA Grand Prix win");
+
+    var idol = offline.FindTrackChartAccolades("YOASOBI", "アイドル");
+    Assert(idol != null && idol.JpSingleAwards.Any(e => e.Award == "MAJ" && e.Won),
+        "Expected YOASOBI アイドル MAJ win");
+});
+
+// 26. KR/JP award JSON dataset hygiene checks
+Test("Offline kr_awards.json and jp_awards.json pass hygiene and dedup checks", () =>
+{
+    var dataDir = Path.Combine(AppContext.BaseDirectory, "Data");
+    var jsonOpts = new System.Text.Json.JsonSerializerOptions { PropertyNameCaseInsensitive = true };
+    var kr = System.Text.Json.JsonSerializer.Deserialize<RegionalAwardsOfflinePayload>(
+        File.ReadAllText(Path.Combine(dataDir, "kr_awards.json")), jsonOpts);
+    var jp = System.Text.Json.JsonSerializer.Deserialize<RegionalAwardsOfflinePayload>(
+        File.ReadAllText(Path.Combine(dataDir, "jp_awards.json")), jsonOpts);
+
+    Assert(kr != null && kr.Albums.Count >= 200 && kr.Singles.Count >= 400,
+        $"Unexpected KR dataset size: albums={kr?.Albums.Count}, singles={kr?.Singles.Count}");
+    Assert(jp != null && jp.Albums.Count >= 150 && jp.Singles.Count >= 150,
+        $"Unexpected JP dataset size: albums={jp?.Albums.Count}, singles={jp?.Singles.Count}");
+
+    foreach (var rec in kr!.Albums.Concat(kr.Singles))
+    {
+        var work = rec.Album ?? rec.Track ?? "";
+        Assert(!string.IsNullOrWhiteSpace(rec.Artist) && !string.IsNullOrWhiteSpace(work), "KR record has empty artist/work");
+        Assert(!work.Contains("\" (", StringComparison.Ordinal), $"KR record has stray quote before annotation: {rec.Artist} - {work}");
+        Assert(work.Count(c => c == '"') % 2 == 0, $"KR record has unbalanced quote: {rec.Artist} - {work}");
+        Assert(!work.Contains("no award", StringComparison.OrdinalIgnoreCase), $"KR placeholder leaked: {work}");
+    }
+
+    foreach (var rec in jp!.Albums)
+    {
+        Assert(!string.IsNullOrWhiteSpace(rec.Artist) && !string.IsNullOrWhiteSpace(rec.Album), "JP album has empty artist/album");
+        var cdsaWins = rec.Entries.Where(e => e.Award == "CDSA" && e.Won).Select(e => e.Ceremony).ToHashSet();
+        Assert(!rec.Entries.Any(e => e.Award == "CDSA" && !e.Won && cdsaWins.Contains(e.Ceremony)),
+            $"Redundant CDSA finalist for winner: {rec.Artist} - {rec.Album}");
+        Assert(!rec.Entries.Any(e => e.Category.Contains("ロングヒット")),
+            $"Untranslated katakana category in JP album: {rec.Artist} - {rec.Album}");
+    }
+
+    foreach (var rec in jp.Singles)
+    {
+        Assert(!string.IsNullOrWhiteSpace(rec.Artist) && !string.IsNullOrWhiteSpace(rec.Track), "JP single has empty artist/track");
+        var jraWins = rec.Entries.Where(e => e.Award == "JRA" && e.Won).Select(e => e.Ceremony).ToHashSet();
+        Assert(!rec.Entries.Any(e => e.Award == "JRA" && !e.Won && jraWins.Contains(e.Ceremony)),
+            $"Redundant JRA Excellent Work for Grand Prix winner: {rec.Artist} - {rec.Track}");
+    }
+});
+
 Console.WriteLine($"SmokeTests summary: {passed} passed, {failed} failed.");
 return failed == 0 ? 0 : 1;

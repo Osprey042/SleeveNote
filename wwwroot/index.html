@@ -177,12 +177,37 @@
           <!-- Golden Melody Awards (金曲奖) Section -->
           <section class="glass-card grammy-card hidden" id="gmaCard">
             <div class="card-header">
+          <!-- Golden Melody Awards Section -->
+          <section class="glass-card grammy-card hidden" id="gmaCard">
+            <div class="card-header">
               <div class="grammy-head-left">
                 <span class="card-title">金曲奖</span>
                 <span class="grammy-ceremony-tag hidden" id="gmaCeremonyTag"></span>
               </div>
             </div>
             <div class="grammy-panel" id="gmaPanel"></div>
+          </section>
+
+          <!-- Korean Music Awards Section (KMA / MMA / MAMA / GDA) -->
+          <section class="glass-card grammy-card hidden" id="krAwardsCard">
+            <div class="card-header">
+              <div class="grammy-head-left">
+                <span class="card-title">韩国音乐奖项</span>
+                <span class="grammy-ceremony-tag hidden" id="krAwardsTag"></span>
+              </div>
+            </div>
+            <div class="grammy-panel" id="krAwardsPanel"></div>
+          </section>
+
+          <!-- Japanese Music Awards Section (CDSA / JRA / MAJ) -->
+          <section class="glass-card grammy-card hidden" id="jpAwardsCard">
+            <div class="card-header">
+              <div class="grammy-head-left">
+                <span class="card-title">日本音乐奖项</span>
+                <span class="grammy-ceremony-tag hidden" id="jpAwardsTag"></span>
+              </div>
+            </div>
+            <div class="grammy-panel" id="jpAwardsPanel"></div>
           </section>
 
           <!-- Album Commercial & Sales Section (Separated from Critics & Singles) -->
@@ -212,6 +237,8 @@
             <div class="chart-collapsible" id="singleTrajectoryCard"></div>
             <!-- Interactive Multi-Year Single Annual Chart Trajectory (Hot 100 YE / IFPI Single) -->
             <div class="chart-collapsible" id="singleYearEndChartCard"></div>
+            <!-- Single Awards (KMA / MMA / MAMA / GDA / JRA / MAJ) -->
+            <div class="grammy-panel single-awards-panel hidden" id="singleAwardsPanel"></div>
           </section>
 
           <div class="sources-row hidden" id="sourcesRow">
@@ -486,6 +513,10 @@
             <label class="checkbox-row">
               <span class="toggle-text">金曲奖仅入围（未获奖）时也标注显示</span>
               <input type="checkbox" class="ios-switch" id="setShowGmaNoms" />
+            </label>
+            <label class="checkbox-row">
+              <span class="toggle-text">日韩奖项仅入围/入赏（未获大奖）时也标注显示</span>
+              <input type="checkbox" class="ios-switch" id="setShowEastAsianAwardNoms" />
             </label>
             <label class="checkbox-row">
               <span class="toggle-text">启用内置 RYM / AOTY 开源评分库（万张精选历史快照）</span>

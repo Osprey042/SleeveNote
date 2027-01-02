@@ -14,7 +14,7 @@ public sealed partial class CriticAggregatorService : IDisposable
     private readonly HttpClient _http;
     private readonly System.Collections.Concurrent.ConcurrentDictionary<string, List<RiaaAlbumOfflineRecord>> _liveRiaaCache = new(StringComparer.Ordinal);
 
-    public const int CurrentCacheSchemaVersion = 27;
+    public const int CurrentCacheSchemaVersion = 28;
 
     private static readonly SemaphoreSlim MbRateGate = new(1, 1);
     private static DateTime _lastMbRequestUtc = DateTime.MinValue;
@@ -347,6 +347,22 @@ public sealed partial class CriticAggregatorService : IDisposable
             if (manual.GmaEntries != null && manual.GmaEntries.Count > 0)
                 fresh.GmaEntries = manual.GmaEntries;
         }
+        if ((manual.KrAwardWins ?? 0) > 0 || (manual.KrAwardNominations ?? 0) > 0 || (manual.KrAwardEntries != null && manual.KrAwardEntries.Count > 0))
+        {
+            fresh.KrAwardWins = manual.KrAwardWins ?? fresh.KrAwardWins;
+            fresh.KrAwardNominations = manual.KrAwardNominations ?? fresh.KrAwardNominations;
+            fresh.KrAwardMajorWin = manual.KrAwardMajorWin || fresh.KrAwardMajorWin;
+            if (manual.KrAwardEntries != null && manual.KrAwardEntries.Count > 0)
+                fresh.KrAwardEntries = manual.KrAwardEntries;
+        }
+        if ((manual.JpAwardWins ?? 0) > 0 || (manual.JpAwardNominations ?? 0) > 0 || (manual.JpAwardEntries != null && manual.JpAwardEntries.Count > 0))
+        {
+            fresh.JpAwardWins = manual.JpAwardWins ?? fresh.JpAwardWins;
+            fresh.JpAwardNominations = manual.JpAwardNominations ?? fresh.JpAwardNominations;
+            fresh.JpAwardMajorWin = manual.JpAwardMajorWin || fresh.JpAwardMajorWin;
+            if (manual.JpAwardEntries != null && manual.JpAwardEntries.Count > 0)
+                fresh.JpAwardEntries = manual.JpAwardEntries;
+        }
         // Only keep manual RS500 if already on the 2023 edition; otherwise let fresh 2023 lookup win
         if (manual.Rs500Rank.HasValue && string.Equals(manual.Rs500Edition, "2023", StringComparison.OrdinalIgnoreCase))
         {
@@ -436,6 +452,14 @@ public sealed partial class CriticAggregatorService : IDisposable
             critics.GmaMandarinAlbumWin = false;
             critics.GmaBestAlbumNom = false;
             critics.GmaEntries.Clear();
+            critics.KrAwardWins = null;
+            critics.KrAwardNominations = null;
+            critics.KrAwardMajorWin = false;
+            critics.KrAwardEntries.Clear();
+            critics.JpAwardWins = null;
+            critics.JpAwardNominations = null;
+            critics.JpAwardMajorWin = false;
+            critics.JpAwardEntries.Clear();
         }
 
         foreach (var cand in candidateAlbums)
@@ -631,6 +655,30 @@ public sealed partial class CriticAggregatorService : IDisposable
                             })
                             .ToList();
                     }
+                }
+            }
+
+            var kr = _offline.FindKrAlbumAwards(artist, cand);
+            if (kr != null && (critics.KrAwardEntries.Count == 0 && (critics.KrAwardNominations ?? 0) == 0))
+            {
+                critics.KrAwardWins = kr.Wins;
+                critics.KrAwardNominations = kr.Noms;
+                critics.KrAwardMajorWin = kr.MajorWin;
+                if (kr.Entries != null && kr.Entries.Count > 0)
+                {
+                    critics.KrAwardEntries = kr.Entries.ToList();
+                }
+            }
+
+            var jp = _offline.FindJpAlbumAwards(artist, cand);
+            if (jp != null && (critics.JpAwardEntries.Count == 0 && (critics.JpAwardNominations ?? 0) == 0))
+            {
+                critics.JpAwardWins = jp.Wins;
+                critics.JpAwardNominations = jp.Noms;
+                critics.JpAwardMajorWin = jp.MajorWin;
+                if (jp.Entries != null && jp.Entries.Count > 0)
+                {
+                    critics.JpAwardEntries = jp.Entries.ToList();
                 }
             }
 

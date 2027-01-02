@@ -131,6 +131,18 @@ public sealed class AlbumCritics
     public bool GmaBestAlbumNom { get; set; }
     public List<GmaEntry> GmaEntries { get; set; } = new();
 
+    // 9.6 Korean Music Awards (KMA / MMA / MAMA / GDA)
+    public int? KrAwardWins { get; set; }
+    public int? KrAwardNominations { get; set; }
+    public bool KrAwardMajorWin { get; set; }
+    public List<RegionalAwardEntry> KrAwardEntries { get; set; } = new();
+
+    // 9.7 Japanese Music Awards (CDSA / JRA / MAJ)
+    public int? JpAwardWins { get; set; }
+    public int? JpAwardNominations { get; set; }
+    public bool JpAwardMajorWin { get; set; }
+    public List<RegionalAwardEntry> JpAwardEntries { get; set; } = new();
+
     public DateTimeOffset FetchedAt { get; set; } = DateTimeOffset.UtcNow;
     public bool IsManualOverride { get; set; }
     public int CacheSchemaVersion { get; set; }
@@ -235,6 +247,7 @@ public sealed class DisplayThresholds
     public bool ShowCertifiedSalesFallback { get; set; } = false;
     public bool ShowGrammyNominations { get; set; } = true;
     public bool ShowGmaNominations { get; set; } = true;
+    public bool ShowEastAsianAwardNominations { get; set; } = true;
 }
 
 public sealed class AppSettings
@@ -887,4 +900,66 @@ public sealed class TrackChartAccolades
     public List<BbYearEndRankItem> BbJapanYearEndRanks { get; set; } = new();
     public bool IsKoreanTrack { get; set; }
     public bool IsJapaneseTrack { get; set; }
+    public List<RegionalAwardEntry> KrSingleAwards { get; set; } = new();
+    public List<RegionalAwardEntry> JpSingleAwards { get; set; } = new();
+}
+
+public sealed class RegionalAwardEntry
+{
+    [JsonPropertyName("award")]
+    public string Award { get; set; } = string.Empty;
+
+    [JsonPropertyName("ceremony")]
+    public int Ceremony { get; set; }
+
+    [JsonPropertyName("year")]
+    public int Year { get; set; }
+
+    [JsonPropertyName("category")]
+    public string Category { get; set; } = string.Empty;
+
+    [JsonPropertyName("won")]
+    public bool Won { get; set; }
+
+    [JsonPropertyName("major")]
+    public bool Major { get; set; }
+}
+
+public sealed class RegionalAwardOfflineRecord
+{
+    [JsonPropertyName("artist")]
+    public string Artist { get; set; } = string.Empty;
+
+    [JsonPropertyName("artistAliases")]
+    public List<string>? ArtistAliases { get; set; }
+
+    [JsonPropertyName("album")]
+    public string? Album { get; set; }
+
+    [JsonPropertyName("track")]
+    public string? Track { get; set; }
+
+    [JsonPropertyName("titleAliases")]
+    public List<string>? TitleAliases { get; set; }
+
+    [JsonPropertyName("wins")]
+    public int Wins { get; set; }
+
+    [JsonPropertyName("noms")]
+    public int Noms { get; set; }
+
+    [JsonPropertyName("majorWin")]
+    public bool MajorWin { get; set; }
+
+    [JsonPropertyName("entries")]
+    public List<RegionalAwardEntry> Entries { get; set; } = new();
+}
+
+public sealed class RegionalAwardsOfflinePayload
+{
+    [JsonPropertyName("albums")]
+    public List<RegionalAwardOfflineRecord> Albums { get; set; } = new();
+
+    [JsonPropertyName("singles")]
+    public List<RegionalAwardOfflineRecord> Singles { get; set; } = new();
 }
