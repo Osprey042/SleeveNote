@@ -27,7 +27,7 @@ public static class AppLogger
 
     public static string AppVersion { get; } = ReadAppVersion();
     public static string BuildTimestamp { get; } = ReadBuildTimestamp();
-    public static string HttpUserAgent => $"SleeveNote/{AppVersion} (Windows; Desktop)";
+    public static string HttpUserAgent => $"SleeveNote/{AppVersion} (https://github.com/Osprey042/SleeveNote; Windows Desktop)";
     public static string? DetectedWebView2Version { get; private set; }
 
     public static void Initialize()

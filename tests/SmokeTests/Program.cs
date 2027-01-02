@@ -395,6 +395,8 @@ Test("CriticAggregatorService extracts both Contemporary and Retrospective ratin
         | subtitle = Contemporary reviews
         | rev1 = [[AllMusic]]
         | rev1score = {{Rating|5|5}}
+        | rev2 = ''[[Rolling Stone]]''
+        | rev2score = {{Rating|4|5}}
         }}
         Some article prose between boxes.
         {{Music ratings
@@ -410,6 +412,17 @@ Test("CriticAggregatorService extracts both Contemporary and Retrospective ratin
     Assert(blocks[0].Contains("Contemporary reviews", StringComparison.Ordinal), "First block should be Contemporary");
     Assert(blocks[1].Contains("Retrospective reviews", StringComparison.Ordinal) && blocks[1].Contains("Pitchfork", StringComparison.Ordinal),
         "Second block should be Retrospective containing Pitchfork");
+
+    var parsed = new AlbumCritics
+    {
+        AlbumKey = "bjork::post",
+        MatchedArtist = "Björk",
+        MatchedAlbumTitle = "Post"
+    };
+    CriticAggregatorService.ParseWikipediaWikitext(sampleWiki, parsed);
+    Assert(parsed.RollingStoneScore == 4.0, $"Expected Rolling Stone 4.0 from Contemporary box, got {parsed.RollingStoneScore}");
+    Assert(parsed.PitchforkScore == 10.0, $"Expected Pitchfork 10.0 from Retrospective box, got {parsed.PitchforkScore}");
+    Assert(parsed.SlantScore == 5.0, $"Expected Slant 5.0 from Retrospective box, got {parsed.SlantScore}");
 });
 
 // 12. IFPI split alias deduplication regression

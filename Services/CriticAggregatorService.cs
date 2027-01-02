@@ -14,10 +14,12 @@ public sealed partial class CriticAggregatorService : IDisposable
     private readonly HttpClient _http;
     private readonly System.Collections.Concurrent.ConcurrentDictionary<string, List<RiaaAlbumOfflineRecord>> _liveRiaaCache = new(StringComparer.Ordinal);
 
-    public const int CurrentCacheSchemaVersion = 25;
+    public const int CurrentCacheSchemaVersion = 26;
 
     private static readonly SemaphoreSlim MbRateGate = new(1, 1);
     private static DateTime _lastMbRequestUtc = DateTime.MinValue;
+    private static readonly SemaphoreSlim WikiRateGate = new(1, 1);
+    private static DateTime _lastWikiRequestUtc = DateTime.MinValue;
 
     public sealed record MusicBrainzResult(double? Score, int? Votes, string? Url, List<string> Genres);
 
@@ -1138,6 +1140,46 @@ public sealed partial class CriticAggregatorService : IDisposable
         }
     }
 
+    private async Task<HttpResponseMessage> SendWikipediaGetAsync(string url, CancellationToken ct, bool allowRateLimitRetry = true)
+    {
+        for (int attempt = 0; attempt < 2; attempt++)
+        {
+            await WikiRateGate.WaitAsync(ct);
+            try
+            {
+                var elapsed = DateTime.UtcNow - _lastWikiRequestUtc;
+                var minGap = TimeSpan.FromMilliseconds(350);
+                if (elapsed < minGap)
+                {
+                    await Task.Delay(minGap - elapsed, ct);
+                }
+                _lastWikiRequestUtc = DateTime.UtcNow;
+            }
+            finally
+            {
+                WikiRateGate.Release();
+            }
+
+            var resp = await _http.GetAsync(url, ct);
+            if (!allowRateLimitRetry
+                || attempt == 1
+                || (resp.StatusCode != HttpStatusCode.TooManyRequests && resp.StatusCode != HttpStatusCode.ServiceUnavailable))
+            {
+                return resp;
+            }
+
+            int delayMs = 1800;
+            if (resp.Headers.RetryAfter?.Delta is TimeSpan delta)
+            {
+                delayMs = (int)Math.Clamp(delta.TotalMilliseconds, 1200, 4000);
+            }
+            resp.Dispose();
+            await Task.Delay(delayMs, ct);
+        }
+
+        throw new InvalidOperationException("Unreachable Wikipedia retry state");
+    }
+
     private async Task EnrichFromWikipediaAsync(AlbumCritics critics, string? manualQuery, CancellationToken ct)
     {
         var searchQueries = new List<string>();
@@ -1174,8 +1216,11 @@ public sealed partial class CriticAggregatorService : IDisposable
         foreach (var q in searchQueries)
         {
             var searchUrl = $"https://en.wikipedia.org/w/api.php?action=query&list=search&srsearch={Uri.EscapeDataString(q)}&srlimit=6&format=json";
-            using var resp = await _http.GetAsync(searchUrl, ct);
-            if (!resp.IsSuccessStatusCode) continue;
+            using var resp = await SendWikipediaGetAsync(searchUrl, ct);
+            if (!resp.IsSuccessStatusCode)
+            {
+                throw new HttpRequestException($"Wikipedia search returned HTTP {(int)resp.StatusCode}");
+            }
 
             using var stream = await resp.Content.ReadAsStreamAsync(ct);
             using var doc = await JsonDocument.ParseAsync(stream, cancellationToken: ct);
@@ -1257,16 +1302,13 @@ public sealed partial class CriticAggregatorService : IDisposable
 
         if (string.IsNullOrWhiteSpace(selectedTitle)) return;
 
-        // Fire Wikipedia revisions & sections API concurrently to cut 1 full RTT per uncached album
+        // Fetch article wikitext first (serialized to avoid triggering Wikipedia HTTP 429 burst limits)
         var contentUrl = $"https://en.wikipedia.org/w/api.php?action=query&prop=revisions&rvprop=content&rvslots=main&titles={Uri.EscapeDataString(selectedTitle)}&redirects=1&format=json&formatversion=2";
-        var sectionsUrl = $"https://en.wikipedia.org/w/api.php?action=parse&page={Uri.EscapeDataString(selectedTitle)}&prop=sections&format=json&redirects=1";
-
-        var pageTask = _http.GetAsync(contentUrl, ct);
-        var secTask = FetchCertSectionIndexSafeAsync(sectionsUrl, ct);
-        await Task.WhenAll(pageTask, secTask);
-
-        using var pageResp = pageTask.Result;
-        if (!pageResp.IsSuccessStatusCode) return;
+        using var pageResp = await SendWikipediaGetAsync(contentUrl, ct);
+        if (!pageResp.IsSuccessStatusCode)
+        {
+            throw new HttpRequestException($"Wikipedia content returned HTTP {(int)pageResp.StatusCode}");
+        }
 
         using var pageStream = await pageResp.Content.ReadAsStreamAsync(ct);
         using var pageDoc = await JsonDocument.ParseAsync(pageStream, cancellationToken: ct);
@@ -1344,7 +1386,7 @@ public sealed partial class CriticAggregatorService : IDisposable
                 try
                 {
                     var compUrl = $"https://en.wikipedia.org/w/api.php?action=query&prop=revisions&rvprop=content&rvslots=main&titles={Uri.EscapeDataString(candTitle)}&redirects=1&format=json&formatversion=2";
-                    using var compResp = await _http.GetAsync(compUrl, ct);
+                    using var compResp = await SendWikipediaGetAsync(compUrl, ct, allowRateLimitRetry: false);
                     if (!compResp.IsSuccessStatusCode) continue;
 
                     using var compStream = await compResp.Content.ReadAsStreamAsync(ct);
@@ -1396,7 +1438,7 @@ public sealed partial class CriticAggregatorService : IDisposable
             certCts.CancelAfter(5500);
             try
             {
-                var renderedRows = await FetchRenderedWikipediaCertTableAsync(resolvedTitle, secTask.Result, certCts.Token);
+                var renderedRows = await FetchRenderedWikipediaCertTableAsync(resolvedTitle, null, certCts.Token);
                 if (renderedRows.Count > 0)
                 {
                     MergeRenderedCertRowsIntoCritics(renderedRows, critics);
@@ -1917,7 +1959,7 @@ public sealed partial class CriticAggregatorService : IDisposable
         {
             using var localCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
             localCts.CancelAfter(5000);
-            using var secResp = await _http.GetAsync(sectionsUrl, localCts.Token);
+            using var secResp = await SendWikipediaGetAsync(sectionsUrl, localCts.Token, allowRateLimitRetry: false);
             if (!secResp.IsSuccessStatusCode) return null;
 
             using var secStream = await secResp.Content.ReadAsStreamAsync(localCts.Token);
@@ -1951,7 +1993,7 @@ public sealed partial class CriticAggregatorService : IDisposable
         if (string.IsNullOrWhiteSpace(certIdx)) return results;
 
         var parseUrl = $"https://en.wikipedia.org/w/api.php?action=parse&page={Uri.EscapeDataString(pageTitle)}&prop=text&section={Uri.EscapeDataString(certIdx)}&format=json&redirects=1";
-        using var htmlResp = await _http.GetAsync(parseUrl, ct);
+        using var htmlResp = await SendWikipediaGetAsync(parseUrl, ct, allowRateLimitRetry: false);
         if (!htmlResp.IsSuccessStatusCode) return results;
 
         using var htmlStream = await htmlResp.Content.ReadAsStreamAsync(ct);
