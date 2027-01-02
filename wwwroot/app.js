@@ -440,6 +440,13 @@
   let lastExtractedCover = '';
   let lastCriticsSig = '';
   let toastTimer = null;
+  let collapseExitTimer = null;
+  let panelEnterTimer = null;
+  let edgePillTimer = null;
+  let activeCollapseSeq = null;
+  let wasCollapsedState = false;
+  const chartClearTimers = new Map();
+  const modalCloseTimers = new Map();
 
   const $ = (id) => document.getElementById(id);
 
@@ -447,6 +454,158 @@
     if (window.chrome && window.chrome.webview) {
       window.chrome.webview.postMessage({ type, ...payload });
     }
+  }
+
+  function playPanelEnter() {
+    const panel = $('mainPanel');
+    if (!panel) return;
+    clearTimeout(panelEnterTimer);
+    panel.classList.remove('is-collapsing', 'panel-enter');
+    void panel.offsetWidth;
+    panel.classList.add('panel-enter');
+    const done = () => {
+      clearTimeout(panelEnterTimer);
+      panel.classList.remove('panel-enter');
+    };
+    panel.addEventListener('animationend', done, { once: true });
+    panelEnterTimer = setTimeout(done, 210);
+  }
+
+  function playEdgePillEnter() {
+    const pill = $('edgeLinePill');
+    if (!pill) return;
+    clearTimeout(edgePillTimer);
+    pill.classList.remove('pill-enter');
+    void pill.offsetWidth;
+    pill.classList.add('pill-enter');
+    const done = () => {
+      clearTimeout(edgePillTimer);
+      pill.classList.remove('pill-enter');
+    };
+    pill.addEventListener('animationend', done, { once: true });
+    edgePillTimer = setTimeout(done, 190);
+  }
+
+  function startPanelCollapseExit(seq) {
+    const panel = $('mainPanel');
+    if (!panel) {
+      postHost('collapseReady', { seq });
+      return;
+    }
+    clearTimeout(collapseExitTimer);
+    clearTimeout(panelEnterTimer);
+    activeCollapseSeq = seq;
+    panel.classList.remove('panel-enter', 'is-collapsing');
+    void panel.offsetWidth;
+    panel.classList.add('is-collapsing');
+
+    let finished = false;
+    const finish = () => {
+      if (finished || activeCollapseSeq !== seq) return;
+      finished = true;
+      clearTimeout(collapseExitTimer);
+      activeCollapseSeq = null;
+      postHost('collapseReady', { seq });
+    };
+    panel.addEventListener('animationend', finish, { once: true });
+    collapseExitTimer = setTimeout(finish, 140);
+  }
+
+  function cancelPanelCollapseExit(notifyHost) {
+    const hadPending = activeCollapseSeq !== null;
+    clearTimeout(collapseExitTimer);
+    activeCollapseSeq = null;
+    const panel = $('mainPanel');
+    if (panel) {
+      panel.classList.remove('is-collapsing');
+    }
+    if (notifyHost && hadPending) {
+      postHost('cancelCollapse');
+    }
+    if (hadPending) {
+      playPanelEnter();
+    }
+  }
+
+  function triggerSectionSwap(el) {
+    if (!el || el.classList.contains('hidden')) return;
+    el.classList.remove('content-swap-in');
+    void el.offsetWidth;
+    el.classList.add('content-swap-in');
+    const done = () => el.classList.remove('content-swap-in');
+    el.addEventListener('animationend', done, { once: true });
+    setTimeout(done, 190);
+  }
+
+  function setCollapsibleCard(containerId, innerCardClass, innerHtml, onMounted) {
+    const container = $(containerId);
+    if (!container) return;
+
+    const prevTimer = chartClearTimers.get(containerId);
+    if (prevTimer) {
+      clearTimeout(prevTimer);
+      chartClearTimers.delete(containerId);
+    }
+
+    if (!innerHtml) {
+      if (container.classList.contains('is-open')) {
+        container.classList.remove('is-open');
+        const t = setTimeout(() => {
+          chartClearTimers.delete(containerId);
+          if (!container.classList.contains('is-open')) {
+            container.innerHTML = '';
+          }
+        }, 215);
+        chartClearTimers.set(containerId, t);
+      } else {
+        container.innerHTML = '';
+      }
+      return;
+    }
+
+    container.innerHTML = `<div class="chart-collapse-inner"><div class="${innerCardClass}">${innerHtml}</div></div>`;
+    if (typeof onMounted === 'function') onMounted();
+
+    if (!container.classList.contains('is-open')) {
+      void container.offsetHeight;
+      container.classList.add('is-open');
+    }
+  }
+
+  function openModal(id) {
+    const el = $(id);
+    if (!el) return;
+    const prevTimer = modalCloseTimers.get(id);
+    if (prevTimer) {
+      clearTimeout(prevTimer);
+      modalCloseTimers.delete(id);
+    }
+    el.classList.remove('is-closing', 'hidden');
+  }
+
+  function closeModal(id, afterClosed) {
+    const el = $(id);
+    if (!el || el.classList.contains('hidden')) return;
+    if (el.classList.contains('is-closing')) return;
+    el.classList.add('is-closing');
+    let finished = false;
+    const finish = () => {
+      if (finished) return;
+      finished = true;
+      const prevTimer = modalCloseTimers.get(id);
+      if (prevTimer) {
+        clearTimeout(prevTimer);
+        modalCloseTimers.delete(id);
+      }
+      if (!el.classList.contains('is-closing')) return;
+      el.classList.remove('is-closing');
+      el.classList.add('hidden');
+      if (typeof afterClosed === 'function') afterClosed();
+    };
+    el.addEventListener('animationend', (e) => {
+      if (e.target === el) finish();
+    }, { once: true });
+    modalCloseTimers.set(id, setTimeout(finish, 155));
   }
 
   function showToast(msg) {
@@ -822,11 +981,8 @@
   }
 
   function renderBb200Chart(run) {
-    const card = $('bb200ChartCard');
-    if (!card) return;
     if (!bb200ChartExpanded || !run || !Array.isArray(run.points) || run.points.length < 2) {
-      card.classList.add('hidden');
-      card.innerHTML = '';
+      setCollapsibleCard('bb200ChartCard', 'bb200-chart-card', null);
       return;
     }
 
@@ -868,7 +1024,7 @@
       statsItems.push(`<strong>${run.weeksAtNo1} 周</strong><span>冠军周数</span>`);
     }
 
-    card.innerHTML = `
+    const html = `
       <div class="bb200-head">
         <span class="bb200-title">Billboard 200 走势</span>
         <span class="bb200-readout" id="bb200HoverReadout">${escapeHtml(defaultReadout)}</span>
@@ -896,43 +1052,44 @@
       <div class="bb200-stats">
         ${statsItems.map(h => `<div class="bb200-stat-item">${h}</div>`).join('')}
       </div>`;
-    card.classList.remove('hidden');
 
-    const svg = $('bb200Svg');
-    const readout = $('bb200HoverReadout');
-    const crosshair = $('bb200Crosshair');
-    const activeDot = $('bb200ActiveDot');
-    if (svg && readout && crosshair && activeDot) {
-      const updateAt = (clientX) => {
-        const rect = svg.getBoundingClientRect();
-        if (rect.width <= 0) return;
-        const svgX = ((clientX - rect.left) / rect.width) * W;
-        let nearest = coords[0];
-        let bestDist = Infinity;
-        for (const c of coords) {
-          const d = Math.abs(c.x - svgX);
-          if (d < bestDist) { bestDist = d; nearest = c; }
-        }
-        crosshair.setAttribute('x1', nearest.x.toFixed(1));
-        crosshair.setAttribute('x2', nearest.x.toFixed(1));
-        crosshair.classList.remove('hidden');
-        activeDot.setAttribute('cx', nearest.x.toFixed(1));
-        activeDot.setAttribute('cy', nearest.y.toFixed(1));
-        activeDot.classList.remove('hidden');
-        readout.textContent = `#${nearest.rank} · ${nearest.date}`;
-      };
-      const reset = () => {
-        crosshair.classList.add('hidden');
-        activeDot.classList.add('hidden');
-        readout.textContent = defaultReadout;
-      };
-      svg.addEventListener('mousemove', (e) => updateAt(e.clientX));
-      svg.addEventListener('mouseleave', reset);
-      svg.addEventListener('touchmove', (e) => {
-        if (e.touches && e.touches[0]) updateAt(e.touches[0].clientX);
-      }, { passive: true });
-      svg.addEventListener('touchend', reset);
-    }
+    setCollapsibleCard('bb200ChartCard', 'bb200-chart-card', html, () => {
+      const svg = $('bb200Svg');
+      const readout = $('bb200HoverReadout');
+      const crosshair = $('bb200Crosshair');
+      const activeDot = $('bb200ActiveDot');
+      if (svg && readout && crosshair && activeDot) {
+        const updateAt = (clientX) => {
+          const rect = svg.getBoundingClientRect();
+          if (rect.width <= 0) return;
+          const svgX = ((clientX - rect.left) / rect.width) * W;
+          let nearest = coords[0];
+          let bestDist = Infinity;
+          for (const c of coords) {
+            const d = Math.abs(c.x - svgX);
+            if (d < bestDist) { bestDist = d; nearest = c; }
+          }
+          crosshair.setAttribute('x1', nearest.x.toFixed(1));
+          crosshair.setAttribute('x2', nearest.x.toFixed(1));
+          crosshair.classList.remove('hidden');
+          activeDot.setAttribute('cx', nearest.x.toFixed(1));
+          activeDot.setAttribute('cy', nearest.y.toFixed(1));
+          activeDot.classList.remove('hidden');
+          readout.textContent = `#${nearest.rank} · ${nearest.date}`;
+        };
+        const reset = () => {
+          crosshair.classList.add('hidden');
+          activeDot.classList.add('hidden');
+          readout.textContent = defaultReadout;
+        };
+        svg.addEventListener('mousemove', (e) => updateAt(e.clientX));
+        svg.addEventListener('mouseleave', reset);
+        svg.addEventListener('touchmove', (e) => {
+          if (e.touches && e.touches[0]) updateAt(e.touches[0].clientX);
+        }, { passive: true });
+        svg.addEventListener('touchend', reset);
+      }
+    });
   }
 
   function buildYearEndChartSpec(kind, c, ta) {
@@ -986,13 +1143,10 @@
   }
 
   function renderYearEndRankChart(c, ta, cardId = 'yearEndChartCard', kindOverride = undefined) {
-    const card = $(cardId);
-    if (!card) return;
     const targetKind = kindOverride !== undefined ? kindOverride : activeYearEndChart;
     const spec = buildYearEndChartSpec(targetKind, c, ta);
     if (!spec || spec.pts.length < 2) {
-      card.classList.add('hidden');
-      card.innerHTML = '';
+      setCollapsibleCard(cardId, 'bb200-chart-card', null);
       return;
     }
 
@@ -1042,7 +1196,7 @@
       `<strong>#${latestPt.rank}</strong><span>最新 (${latestPt.year})</span>`
     ];
 
-    card.innerHTML = `
+    const html = `
       <div class="bb200-head">
         <span class="bb200-title">${escapeHtml(spec.title)}</span>
         <span class="bb200-readout" id="${prefix}HoverReadout">${escapeHtml(defaultReadout)}</span>
@@ -1070,43 +1224,44 @@
       <div class="bb200-stats">
         ${statsItems.map(h => `<div class="bb200-stat-item">${h}</div>`).join('')}
       </div>`;
-    card.classList.remove('hidden');
 
-    const svg = $(`${prefix}Svg`);
-    const readout = $(`${prefix}HoverReadout`);
-    const crosshair = $(`${prefix}Crosshair`);
-    const activeDot = $(`${prefix}ActiveDot`);
-    if (svg && readout && crosshair && activeDot) {
-      const updateAt = (clientX) => {
-        const rect = svg.getBoundingClientRect();
-        if (rect.width <= 0) return;
-        const svgX = ((clientX - rect.left) / rect.width) * W;
-        let nearest = coords[0];
-        let bestDist = Infinity;
-        for (const pt of coords) {
-          const d = Math.abs(pt.x - svgX);
-          if (d < bestDist) { bestDist = d; nearest = pt; }
-        }
-        crosshair.setAttribute('x1', nearest.x.toFixed(1));
-        crosshair.setAttribute('x2', nearest.x.toFixed(1));
-        crosshair.classList.remove('hidden');
-        activeDot.setAttribute('cx', nearest.x.toFixed(1));
-        activeDot.setAttribute('cy', nearest.y.toFixed(1));
-        activeDot.classList.remove('hidden');
-        readout.textContent = fmtReadout(nearest);
-      };
-      const reset = () => {
-        crosshair.classList.add('hidden');
-        activeDot.classList.add('hidden');
-        readout.textContent = defaultReadout;
-      };
-      svg.addEventListener('mousemove', (e) => updateAt(e.clientX));
-      svg.addEventListener('mouseleave', reset);
-      svg.addEventListener('touchmove', (e) => {
-        if (e.touches && e.touches[0]) updateAt(e.touches[0].clientX);
-      }, { passive: true });
-      svg.addEventListener('touchend', reset);
-    }
+    setCollapsibleCard(cardId, 'bb200-chart-card', html, () => {
+      const svg = $(`${prefix}Svg`);
+      const readout = $(`${prefix}HoverReadout`);
+      const crosshair = $(`${prefix}Crosshair`);
+      const activeDot = $(`${prefix}ActiveDot`);
+      if (svg && readout && crosshair && activeDot) {
+        const updateAt = (clientX) => {
+          const rect = svg.getBoundingClientRect();
+          if (rect.width <= 0) return;
+          const svgX = ((clientX - rect.left) / rect.width) * W;
+          let nearest = coords[0];
+          let bestDist = Infinity;
+          for (const pt of coords) {
+            const d = Math.abs(pt.x - svgX);
+            if (d < bestDist) { bestDist = d; nearest = pt; }
+          }
+          crosshair.setAttribute('x1', nearest.x.toFixed(1));
+          crosshair.setAttribute('x2', nearest.x.toFixed(1));
+          crosshair.classList.remove('hidden');
+          activeDot.setAttribute('cx', nearest.x.toFixed(1));
+          activeDot.setAttribute('cy', nearest.y.toFixed(1));
+          activeDot.classList.remove('hidden');
+          readout.textContent = fmtReadout(nearest);
+        };
+        const reset = () => {
+          crosshair.classList.add('hidden');
+          activeDot.classList.add('hidden');
+          readout.textContent = defaultReadout;
+        };
+        svg.addEventListener('mousemove', (e) => updateAt(e.clientX));
+        svg.addEventListener('mouseleave', reset);
+        svg.addEventListener('touchmove', (e) => {
+          if (e.touches && e.touches[0]) updateAt(e.touches[0].clientX);
+        }, { passive: true });
+        svg.addEventListener('touchend', reset);
+      }
+    });
   }
 
   function renderSingleTrajectoryChart(ta, lm) {
@@ -1213,8 +1368,7 @@
     }
 
     if (!title || pts.length < 2) {
-      card.classList.add('hidden');
-      card.innerHTML = '';
+      setCollapsibleCard('singleTrajectoryCard', 'bb200-chart-card', null);
       return;
     }
 
@@ -1256,7 +1410,7 @@
       return `<line class="bb200-grid-line" x1="${padL}" y1="${yy}" x2="${W - padR}" y2="${yy}"/><text class="bb200-axis-lbl" x="${padL - 5}" y="${(Number(yy) + 3.2).toFixed(1)}" text-anchor="end">${r}</text>`;
     }).join('');
 
-    card.innerHTML = `
+    const html = `
       <div class="bb200-head">
         <span class="bb200-title">${escapeHtml(title)}</span>
         <span class="bb200-readout" id="singleChartHoverReadout">${escapeHtml(defaultReadout)}</span>
@@ -1284,43 +1438,44 @@
       <div class="bb200-stats">
         ${statsItems.map(h => `<div class="bb200-stat-item">${h}</div>`).join('')}
       </div>`;
-    card.classList.remove('hidden');
 
-    const svg = $('singleChartSvg');
-    const readout = $('singleChartHoverReadout');
-    const crosshair = $('singleChartCrosshair');
-    const activeDot = $('singleChartActiveDot');
-    if (svg && readout && crosshair && activeDot) {
-      const updateAt = (clientX) => {
-        const rect = svg.getBoundingClientRect();
-        if (rect.width <= 0) return;
-        const svgX = ((clientX - rect.left) / rect.width) * W;
-        let nearest = coords[0];
-        let bestDist = Infinity;
-        for (const pt of coords) {
-          const d = Math.abs(pt.x - svgX);
-          if (d < bestDist) { bestDist = d; nearest = pt; }
-        }
-        crosshair.setAttribute('x1', nearest.x.toFixed(1));
-        crosshair.setAttribute('x2', nearest.x.toFixed(1));
-        crosshair.classList.remove('hidden');
-        activeDot.setAttribute('cx', nearest.x.toFixed(1));
-        activeDot.setAttribute('cy', nearest.y.toFixed(1));
-        activeDot.classList.remove('hidden');
-        readout.textContent = fmtReadout(nearest);
-      };
-      const reset = () => {
-        crosshair.classList.add('hidden');
-        activeDot.classList.add('hidden');
-        readout.textContent = defaultReadout;
-      };
-      svg.addEventListener('mousemove', (e) => updateAt(e.clientX));
-      svg.addEventListener('mouseleave', reset);
-      svg.addEventListener('touchmove', (e) => {
-        if (e.touches && e.touches[0]) updateAt(e.touches[0].clientX);
-      }, { passive: true });
-      svg.addEventListener('touchend', reset);
-    }
+    setCollapsibleCard('singleTrajectoryCard', 'bb200-chart-card', html, () => {
+      const svg = $('singleChartSvg');
+      const readout = $('singleChartHoverReadout');
+      const crosshair = $('singleChartCrosshair');
+      const activeDot = $('singleChartActiveDot');
+      if (svg && readout && crosshair && activeDot) {
+        const updateAt = (clientX) => {
+          const rect = svg.getBoundingClientRect();
+          if (rect.width <= 0) return;
+          const svgX = ((clientX - rect.left) / rect.width) * W;
+          let nearest = coords[0];
+          let bestDist = Infinity;
+          for (const pt of coords) {
+            const d = Math.abs(pt.x - svgX);
+            if (d < bestDist) { bestDist = d; nearest = pt; }
+          }
+          crosshair.setAttribute('x1', nearest.x.toFixed(1));
+          crosshair.setAttribute('x2', nearest.x.toFixed(1));
+          crosshair.classList.remove('hidden');
+          activeDot.setAttribute('cx', nearest.x.toFixed(1));
+          activeDot.setAttribute('cy', nearest.y.toFixed(1));
+          activeDot.classList.remove('hidden');
+          readout.textContent = fmtReadout(nearest);
+        };
+        const reset = () => {
+          crosshair.classList.add('hidden');
+          activeDot.classList.add('hidden');
+          readout.textContent = defaultReadout;
+        };
+        svg.addEventListener('mousemove', (e) => updateAt(e.clientX));
+        svg.addEventListener('mouseleave', reset);
+        svg.addEventListener('touchmove', (e) => {
+          if (e.touches && e.touches[0]) updateAt(e.touches[0].clientX);
+        }, { passive: true });
+        svg.addEventListener('touchend', reset);
+      }
+    });
   }
 
   const REGION_ZH_MAP = {
@@ -1385,13 +1540,10 @@
   }
 
   function renderCertBreakdown(c) {
-    const card = $('certBreakdownCard');
-    if (!card) return;
     const list = c && Array.isArray(c.certifiedSalesBreakdown) ? c.certifiedSalesBreakdown : [];
     const show = certBreakdownExpanded && list.length > 0 && !(c && c.cmCspcTotal > 0);
     if (!show) {
-      card.innerHTML = '';
-      card.classList.add('hidden');
+      setCollapsibleCard('certBreakdownCard', 'cert-breakdown-card', null);
       return;
     }
     const regionsCount = c.certifiedSalesRegions || list.length;
@@ -1407,14 +1559,14 @@
     const usReportedNote = (c.usReportedSales && c.usReportedSales >= 10000)
       ? `（维基美区实销记录：${formatSalesZh(c.usReportedSales)}）`
       : '';
-    card.innerHTML = `
+    const html = `
       <div class="cert-bk-head">
         <span class="cert-bk-title">各地官方认证明细</span>
         <span class="cert-bk-count">${regionsCount} 个国家/地区</span>
       </div>
       <div class="cert-bk-rows">${rowsHtml}</div>
       <div class="cert-bk-note">汇总自维基百科公开认证表${escapeHtml(usReportedNote)}；若厂牌长期未更新认证（如部分美区 RIAA），数值会偏低，可点击 CM ↗ 同步精确 CSPC。</div>`;
-    card.classList.remove('hidden');
+    setCollapsibleCard('certBreakdownCard', 'cert-breakdown-card', html);
   }
 
   function renderGrammyCard(c, th) {
@@ -2614,7 +2766,7 @@
       verEl.textContent = `Sleeve Note ${ver}${build}${wv}`;
     }
     renderUpdateStatus();
-    $('settingsModal').classList.remove('hidden');
+    openModal('settingsModal');
   }
 
   function renderUpdateStatus() {
@@ -2787,7 +2939,7 @@
     $('edGrammyNoms').value = c.grammyNominations ?? '';
     $('edP4kBnm').checked = Boolean(c.pitchforkBnm);
     $('edGrammyAoty').checked = Boolean(c.grammyAotyWin);
-    $('rematchModal').classList.remove('hidden');
+    openModal('rematchModal');
   }
 
   function setSegActive(containerId, val) {
@@ -2830,7 +2982,10 @@
     let lastHoldActive = false;
     const syncInteractionHold = () => {
       const modalOpen = ['archiveModal', 'settingsModal', 'rematchModal'].some(
-        (id) => !$(id).classList.contains('hidden')
+        (id) => {
+          const el = $(id);
+          return el && !el.classList.contains('hidden') && !el.classList.contains('is-closing');
+        }
       );
       const ae = document.activeElement;
       const inputFocused = Boolean(ae && (ae.tagName === 'INPUT' || ae.tagName === 'TEXTAREA' || ae.tagName === 'SELECT'));
@@ -2843,9 +2998,16 @@
     document.addEventListener('focusin', syncInteractionHold);
     document.addEventListener('focusout', () => setTimeout(syncInteractionHold, 60));
 
-    $('btnCollapse').addEventListener('click', () => postHost('toggleCollapse'));
-    $('collapsedStrip').addEventListener('click', () => postHost('toggleCollapse'));
-    $('btnEdgeTuck').addEventListener('click', () => postHost('toggleCollapse'));
+    const handleCollapseToggle = () => {
+      if (activeCollapseSeq !== null) {
+        cancelPanelCollapseExit(true);
+        return;
+      }
+      postHost('toggleCollapse');
+    };
+    $('btnCollapse').addEventListener('click', handleCollapseToggle);
+    $('collapsedStrip').addEventListener('click', handleCollapseToggle);
+    $('btnEdgeTuck').addEventListener('click', handleCollapseToggle);
     $('btnHide').addEventListener('click', () => postHost('hideWindow'));
 
     // Frosted sticky topbar hairline when content is scrolled
@@ -2876,7 +3038,7 @@
     ['archiveModal', 'settingsModal', 'rematchModal'].forEach((id) => {
       $(id).addEventListener('click', (e) => {
         if (e.target === $(id)) {
-          $(id).classList.add('hidden');
+          closeModal(id, syncInteractionHold);
           syncInteractionHold();
         }
       });
@@ -2893,7 +3055,7 @@
           return;
         }
         ['archiveModal', 'settingsModal', 'rematchModal'].forEach((id) => {
-          $(id).classList.add('hidden');
+          closeModal(id, syncInteractionHold);
         });
         syncInteractionHold();
       } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'f') {
@@ -3175,14 +3337,14 @@
 
     // Archive modal
     const openArchive = () => {
-      $('archiveModal').classList.remove('hidden');
+      openModal('archiveModal');
       syncInteractionHold();
       postHost('getArchive');
     };
     $('btnArchive').addEventListener('click', openArchive);
     $('btnEmptyArchive').addEventListener('click', openArchive);
     $('btnCloseArchive').addEventListener('click', () => {
-      $('archiveModal').classList.add('hidden');
+      closeModal('archiveModal', syncInteractionHold);
       syncInteractionHold();
     });
     $('archiveTabs').addEventListener('click', (e) => {
@@ -3223,7 +3385,7 @@
       syncInteractionHold();
     });
     $('btnCloseSettings').addEventListener('click', () => {
-      $('settingsModal').classList.add('hidden');
+      closeModal('settingsModal', syncInteractionHold);
       syncInteractionHold();
     });
     ['setDockSide', 'setTheme'].forEach(id => {
@@ -3332,7 +3494,7 @@
       };
       appState.settings = updated;
       postHost('saveSettings', { settings: updated });
-      $('settingsModal').classList.add('hidden');
+      closeModal('settingsModal', syncInteractionHold);
       syncInteractionHold();
       render();
     });
@@ -3343,20 +3505,20 @@
       syncInteractionHold();
     });
     $('btnCloseRematch').addEventListener('click', () => {
-      $('rematchModal').classList.add('hidden');
+      closeModal('rematchModal', syncInteractionHold);
       syncInteractionHold();
     });
     $('btnDoRematch').addEventListener('click', () => {
       const q = $('rematchInput').value.trim();
       if (!q) return;
       postHost('manualRematch', { query: q });
-      $('rematchModal').classList.add('hidden');
+      closeModal('rematchModal', syncInteractionHold);
       syncInteractionHold();
       showToast('正在重新检索专辑乐评…');
     });
     $('btnForceRefresh').addEventListener('click', () => {
       postHost('refreshCritics');
-      $('rematchModal').classList.add('hidden');
+      closeModal('rematchModal', syncInteractionHold);
       syncInteractionHold();
       showToast('正在重新拉取最新数据…');
     });
@@ -3392,7 +3554,7 @@
           grammyAotyWin: $('edGrammyAoty').checked
         }
       });
-      $('rematchModal').classList.add('hidden');
+      closeModal('rematchModal', syncInteractionHold);
       syncInteractionHold();
     });
   }
@@ -3403,12 +3565,30 @@
       const msg = event.data;
       if (!msg || !msg.type) return;
 
+      if (msg.type === 'prepareCollapse') {
+        if (msg.payload && typeof msg.payload.seq === 'number') {
+          startPanelCollapseExit(msg.payload.seq);
+        }
+        return;
+      }
+      if (msg.type === 'cancelCollapse') {
+        cancelPanelCollapseExit(false);
+        return;
+      }
+
       if (msg.type === 'state') {
         const prevAlbumKey = appState.nowPlaying && appState.nowPlaying.albumKey;
         const prevTrackKey = appState.nowPlaying && appState.nowPlaying.trackKey;
+        const prevCollapsed = wasCollapsedState;
         appState = { ...appState, ...msg.payload };
         const nextAlbumKey = appState.nowPlaying && appState.nowPlaying.albumKey;
         const nextTrackKey = appState.nowPlaying && appState.nowPlaying.trackKey;
+        const nextCollapsed = Boolean(appState.dock && appState.dock.isCollapsed);
+        wasCollapsedState = nextCollapsed;
+
+        const albumSwitched = Boolean(prevAlbumKey && nextAlbumKey && nextAlbumKey !== prevAlbumKey);
+        const trackSwitched = Boolean(prevTrackKey && nextTrackKey && nextTrackKey !== prevTrackKey);
+
         if (nextAlbumKey && nextAlbumKey !== prevAlbumKey) {
           showHiddenCritics = false;
           yearEndExpanded = false;
@@ -3429,6 +3609,29 @@
         render();
         renderOverridesStatus();
         renderUpdateStatus();
+
+        if (prevCollapsed && !nextCollapsed) {
+          clearTimeout(collapseExitTimer);
+          activeCollapseSeq = null;
+          playPanelEnter();
+        } else if (!prevCollapsed && nextCollapsed) {
+          clearTimeout(collapseExitTimer);
+          activeCollapseSeq = null;
+          const panel = $('mainPanel');
+          if (panel) panel.classList.remove('is-collapsing');
+          playEdgePillEnter();
+        }
+
+        if (!nextCollapsed) {
+          if (albumSwitched) {
+            triggerSectionSwap($('criticsCard'));
+            triggerSectionSwap($('commercialCard'));
+            triggerSectionSwap($('grammyCard'));
+            triggerSectionSwap($('singleCard'));
+          } else if (trackSwitched) {
+            triggerSectionSwap($('singleCard'));
+          }
+        }
       } else if (msg.type === 'statsTick') {
         if (!demoMode && msg.payload && msg.payload.stats) {
           appState.stats = msg.payload.stats;

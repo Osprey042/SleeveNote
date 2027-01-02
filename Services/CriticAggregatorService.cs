@@ -1081,6 +1081,7 @@ public sealed partial class CriticAggregatorService : IDisposable
 
             var targetArtistNorm = MetadataCleaner.NormalizeForMatch(primaryArtist);
             var targetAlbumNorm = MetadataCleaner.NormalizeForMatch(album);
+            var targetTrackNorm = MetadataCleaner.NormalizeForMatch(MetadataCleaner.CleanTrackTitle(title));
 
             JsonElement? best = null;
             int bestScore = -1;
@@ -1089,8 +1090,10 @@ public sealed partial class CriticAggregatorService : IDisposable
             {
                 var itemArtist = item.TryGetProperty("artistName", out var aProp) ? aProp.GetString() ?? "" : "";
                 var itemAlbum = item.TryGetProperty("collectionName", out var cProp) ? cProp.GetString() ?? "" : "";
+                var itemTrack = item.TryGetProperty("trackName", out var tProp) ? tProp.GetString() ?? "" : "";
                 var itemArtistNorm = MetadataCleaner.NormalizeForMatch(itemArtist);
                 var itemAlbumNorm = MetadataCleaner.NormalizeForMatch(MetadataCleaner.CleanAlbumTitle(itemAlbum));
+                var itemTrackNorm = MetadataCleaner.NormalizeForMatch(MetadataCleaner.CleanTrackTitle(itemTrack));
 
                 int score = 0;
                 if (!string.IsNullOrEmpty(targetArtistNorm) && (itemArtistNorm == targetArtistNorm || itemArtistNorm.Contains(targetArtistNorm) || targetArtistNorm.Contains(itemArtistNorm)))
@@ -1101,6 +1104,11 @@ public sealed partial class CriticAggregatorService : IDisposable
                     if (itemAlbumNorm == targetAlbumNorm) score += 8;
                     else if (itemAlbumNorm.Contains(targetAlbumNorm) || targetAlbumNorm.Contains(itemAlbumNorm)) score += 5;
                     else continue; // Reject unrelated album by the same artist (prevents wrong year/trackCount!)
+                }
+                else if (!hasAlbum && !string.IsNullOrEmpty(targetTrackNorm))
+                {
+                    if (itemTrackNorm == targetTrackNorm) score += 6;
+                    else if (!string.IsNullOrEmpty(itemTrackNorm) && (itemTrackNorm.Contains(targetTrackNorm) || targetTrackNorm.Contains(itemTrackNorm))) score += 3;
                 }
 
                 if (score > bestScore)

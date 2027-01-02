@@ -10,7 +10,7 @@ $ErrorActionPreference = 'Stop'
 [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
 
 $ua = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36'
-$wikiUa = 'SleeveNote/1.2.0 (https://github.com/Osprey042/SleeveNote; data-sync)'
+$wikiUa = 'SleeveNote/1.3.0 (https://github.com/Osprey042/SleeveNote; data-sync)'
 
 function Decode-Html([string]$s) {
     if ([string]::IsNullOrWhiteSpace($s)) { return '' }

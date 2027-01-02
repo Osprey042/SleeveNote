@@ -33,11 +33,16 @@ public partial class MainWindow : Window
     private bool _webReady;
     private string _lastFetchedAlbumKey = string.Empty;
     private string _inFlightAlbumKey = string.Empty;
+    private string _lastFetchedTrackKey = string.Empty;
+    private string _inFlightTrackKey = string.Empty;
     private readonly bool _startInTray;
     private string _liveMetricsInFlightTrackKey = string.Empty;
     private CancellationTokenSource? _fetchCts;
     private CancellationTokenSource? _liveMetricsCts;
     private CancellationTokenSource? _updateCts;
+    private CancellationTokenSource? _collapseFallbackCts;
+    private int _collapseSeq;
+    private bool _pendingCollapseFromAutoRetract;
     private string _updateStatus = "idle"; // idle | checking | latest | available | failed
     private string? _latestUpdateVersion;
     private string? _latestUpdateTag;
@@ -89,6 +94,8 @@ public partial class MainWindow : Window
         _smtc.TimelineUpdated += _tracker.OnTimelineUpdated;
         _tracker.StatsUpdated += OnStatsUpdated;
         _dock.DockModeChanged += (_, _) => PushFullState();
+        _dock.AutoRetractRequested += () => RequestAnimatedCollapse(fromAutoRetract: true);
+        _dock.AutoRetractCancelled += () => CancelPendingCollapse(notifyWeb: true);
 
         SourceInitialized += (_, _) =>
         {
@@ -248,6 +255,14 @@ public partial class MainWindow : Window
             {
                 incoming.ArtworkDataUrl = _currentState.ArtworkDataUrl;
             }
+            if (string.IsNullOrWhiteSpace(incoming.AlbumKey)
+                && !string.IsNullOrWhiteSpace(_currentState.AlbumKey)
+                && string.Equals(_currentState.TrackKey, incoming.TrackKey, StringComparison.Ordinal))
+            {
+                incoming.Album = _currentState.Album;
+                incoming.RawAlbum = _currentState.RawAlbum;
+                incoming.AlbumKey = _currentState.AlbumKey;
+            }
             incoming.ArtworkRemoteUrl ??= _currentState.ArtworkRemoteUrl;
             incoming.ReleaseYear ??= _currentState.ReleaseYear;
             if (string.IsNullOrWhiteSpace(incoming.Genre) && !string.IsNullOrWhiteSpace(_currentState.Genre))
@@ -267,6 +282,8 @@ public partial class MainWindow : Window
             _currentLiveMetrics = null;
             _lastFetchedAlbumKey = string.Empty;
             _inFlightAlbumKey = string.Empty;
+            _lastFetchedTrackKey = string.Empty;
+            _inFlightTrackKey = string.Empty;
             _isLoadingCritics = false;
             PushFullState();
             return;
@@ -285,21 +302,36 @@ public partial class MainWindow : Window
                 && (cachedLive.Spotify.TrackStreams == null
                     || !_streamingHdd.HasCachedTrackCharts(incoming.Artist, incoming.Title, knownSpoTrackId)));
 
+        bool hasAlbumKey = !string.IsNullOrWhiteSpace(incoming.AlbumKey);
+        bool canReverseLookupAlbum = !hasAlbumKey
+            && !string.IsNullOrWhiteSpace(incoming.Title)
+            && !string.IsNullOrWhiteSpace(incoming.Artist);
+
         bool sameAlbumInFlight = !albumChanged
             && _isLoadingCritics
-            && !string.IsNullOrWhiteSpace(incoming.AlbumKey)
+            && hasAlbumKey
             && string.Equals(_inFlightAlbumKey, incoming.AlbumKey, StringComparison.Ordinal);
 
-        if (!sameAlbumInFlight && (albumChanged || string.IsNullOrWhiteSpace(_lastFetchedAlbumKey) || _lastFetchedAlbumKey != incoming.AlbumKey))
+        bool sameTrackNoAlbumInFlight = canReverseLookupAlbum
+            && _isLoadingCritics
+            && string.Equals(_inFlightTrackKey, incoming.TrackKey, StringComparison.Ordinal);
+
+        bool needCriticFetch = hasAlbumKey
+            ? (!sameAlbumInFlight && (albumChanged || string.IsNullOrWhiteSpace(_lastFetchedAlbumKey) || _lastFetchedAlbumKey != incoming.AlbumKey))
+            : (canReverseLookupAlbum && !sameTrackNoAlbumInFlight && _lastFetchedTrackKey != incoming.TrackKey);
+
+        if (needCriticFetch)
         {
-            var cached = string.IsNullOrWhiteSpace(incoming.AlbumKey) ? null : _db.GetCachedCritics(incoming.AlbumKey);
+            var cached = hasAlbumKey ? _db.GetCachedCritics(incoming.AlbumKey) : null;
             if (cached != null && cached.CacheSchemaVersion >= CriticAggregatorService.CurrentCacheSchemaVersion)
             {
                 _critics.ApplyOfflineRankings(cached, incoming.Artist, incoming.Album, cached.WikipediaTitle, _settings.UseVerifiedUserScoreSnapshot);
                 if (cached.ReleaseYear.HasValue) _currentState.ReleaseYear = cached.ReleaseYear;
                 _currentCritics = cached;
                 _lastFetchedAlbumKey = incoming.AlbumKey;
+                _lastFetchedTrackKey = incoming.TrackKey;
                 _inFlightAlbumKey = string.Empty;
+                _inFlightTrackKey = string.Empty;
                 _isLoadingCritics = false;
                 PushFullState();
                 ScheduleLiveMetricsFetch(incoming, delayMs: 250, wikipediaTitle: cached.WikipediaTitle);
@@ -311,6 +343,7 @@ public partial class MainWindow : Window
                 _currentState.ReleaseYear ??= prelim.ReleaseYear;
                 _currentCritics = prelim;
                 _inFlightAlbumKey = incoming.AlbumKey;
+                _inFlightTrackKey = incoming.TrackKey;
                 _isLoadingCritics = true;
                 PushFullState();
                 ScheduleCriticFetch(incoming, forceRefresh: false, manualQuery: null, delayMs: 300);
@@ -384,6 +417,7 @@ public partial class MainWindow : Window
         var cts = new CancellationTokenSource();
         _fetchCts = cts;
         _inFlightAlbumKey = targetState.AlbumKey;
+        _inFlightTrackKey = targetState.TrackKey;
 
         _ = Task.Run(async () =>
         {
@@ -437,7 +471,9 @@ public partial class MainWindow : Window
 
                     _currentCritics = critics;
                     _lastFetchedAlbumKey = cur.AlbumKey;
+                    _lastFetchedTrackKey = cur.TrackKey;
                     _inFlightAlbumKey = string.Empty;
+                    _inFlightTrackKey = string.Empty;
                     _isLoadingCritics = false;
                     PushFullState();
 
@@ -470,6 +506,7 @@ public partial class MainWindow : Window
                 if (!cts.Token.IsCancellationRequested)
                 {
                     _inFlightAlbumKey = string.Empty;
+                    _inFlightTrackKey = string.Empty;
                     _isLoadingCritics = false;
                     PushFullState();
                     PostToWeb("toast", new { message = "在线数据获取失败，请检查网络后点击刷新重试" });
@@ -505,6 +542,7 @@ public partial class MainWindow : Window
                     break;
 
                 case "startDrag":
+                    CancelPendingCollapse(notifyWeb: true);
                     _dock.PinOpen();
                     _dock.Configure("floating", _settings.PanelWidth, _settings.AutoHideWhenAppleMusicClosed);
                     WindowDockService.BeginNativeDrag(this);
@@ -539,6 +577,7 @@ public partial class MainWindow : Window
                     break;
 
                 case "pinOpen":
+                    CancelPendingCollapse(notifyWeb: true);
                     _dock.PinOpen();
                     PushFullState();
                     PostToWeb("toast", new { message = "已固定展开侧边栏" });
@@ -550,8 +589,27 @@ public partial class MainWindow : Window
                     break;
 
                 case "toggleCollapse":
-                    _dock.SetCollapsed(!_dock.IsCollapsed);
-                    PushFullState();
+                    if (_dock.IsCollapsed)
+                    {
+                        CancelPendingCollapse(notifyWeb: false);
+                        _dock.SetCollapsed(false);
+                        PushFullState();
+                    }
+                    else
+                    {
+                        RequestAnimatedCollapse(fromAutoRetract: false);
+                    }
+                    break;
+
+                case "collapseReady":
+                    if (root.TryGetProperty("seq", out var seqEl) && seqEl.ValueKind == JsonValueKind.Number && seqEl.TryGetInt32(out var readySeq))
+                    {
+                        CommitAnimatedCollapse(readySeq);
+                    }
+                    break;
+
+                case "cancelCollapse":
+                    CancelPendingCollapse(notifyWeb: false);
                     break;
 
                 case "hideWindow":
@@ -1510,8 +1568,83 @@ public partial class MainWindow : Window
         });
     }
 
+    private void RequestAnimatedCollapse(bool fromAutoRetract)
+    {
+        if (_dock.IsCollapsed)
+        {
+            _dock.ClearPendingAutoRetract();
+            return;
+        }
+
+        if (!_webReady)
+        {
+            if (fromAutoRetract) _dock.CommitAutoRetractCollapse();
+            else _dock.SetCollapsed(true);
+            PushFullState();
+            return;
+        }
+
+        _collapseFallbackCts?.Cancel();
+        _collapseFallbackCts?.Dispose();
+        var cts = new CancellationTokenSource();
+        _collapseFallbackCts = cts;
+
+        int seq = Interlocked.Increment(ref _collapseSeq);
+        _pendingCollapseFromAutoRetract = fromAutoRetract;
+
+        PostToWeb("prepareCollapse", new
+        {
+            seq,
+            side = _settings.DockSide
+        });
+
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                await Task.Delay(150, cts.Token);
+                if (!cts.Token.IsCancellationRequested)
+                {
+                    _ = Dispatcher.BeginInvoke(() => CommitAnimatedCollapse(seq));
+                }
+            }
+            catch (OperationCanceledException) { }
+        }, cts.Token);
+    }
+
+    private void CommitAnimatedCollapse(int seq)
+    {
+        if (seq != Volatile.Read(ref _collapseSeq) || _dock.IsCollapsed) return;
+
+        _collapseFallbackCts?.Cancel();
+        _collapseFallbackCts?.Dispose();
+        _collapseFallbackCts = null;
+
+        bool fromAuto = _pendingCollapseFromAutoRetract;
+        _pendingCollapseFromAutoRetract = false;
+
+        if (fromAuto) _dock.CommitAutoRetractCollapse();
+        else _dock.SetCollapsed(true);
+        PushFullState();
+    }
+
+    private void CancelPendingCollapse(bool notifyWeb)
+    {
+        Interlocked.Increment(ref _collapseSeq);
+        _pendingCollapseFromAutoRetract = false;
+        _collapseFallbackCts?.Cancel();
+        _collapseFallbackCts?.Dispose();
+        _collapseFallbackCts = null;
+        _dock.ClearPendingAutoRetract();
+        if (notifyWeb && _webReady)
+        {
+            PostToWeb("cancelCollapse", new { });
+        }
+    }
+
     public void ShowAndFocusFromTray()
     {
+        CancelPendingCollapse(notifyWeb: true);
         _dock.SetHiddenToTray(false);
         _dock.SetForceVisible(true);
         _dock.SetCollapsed(false);
@@ -1524,17 +1657,24 @@ public partial class MainWindow : Window
     {
         if (_dock.IsHiddenToTray || !IsVisible)
         {
+            CancelPendingCollapse(notifyWeb: true);
             _dock.SetHiddenToTray(false);
             _dock.SetForceVisible(true);
             _dock.SetCollapsed(false);
             Show();
             Activate();
+            PushFullState();
+        }
+        else if (_dock.IsCollapsed)
+        {
+            CancelPendingCollapse(notifyWeb: false);
+            _dock.SetCollapsed(false);
+            PushFullState();
         }
         else
         {
-            _dock.SetCollapsed(!_dock.IsCollapsed);
+            RequestAnimatedCollapse(fromAutoRetract: false);
         }
-        PushFullState();
     }
 
     public void SetDockSideFromTray(string side)
@@ -1684,6 +1824,8 @@ public partial class MainWindow : Window
         _liveMetricsCts?.Dispose();
         _updateCts?.Cancel();
         _updateCts?.Dispose();
+        _collapseFallbackCts?.Cancel();
+        _collapseFallbackCts?.Dispose();
         _syncServer.Dispose();
         _dock.Dispose();
         _tracker.Dispose();

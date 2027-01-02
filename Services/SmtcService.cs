@@ -2,13 +2,15 @@ using System.Diagnostics;
 using System.IO;
 using System.Runtime.InteropServices;
 using System.Security.Cryptography;
+using System.Text;
+using System.Text.RegularExpressions;
 using AppleMusicCompanion.Models;
 using Windows.Media.Control;
 using Windows.Storage.Streams;
 
 namespace AppleMusicCompanion.Services;
 
-public sealed class SmtcService : IDisposable
+public sealed partial class SmtcService : IDisposable
 {
     private GlobalSystemMediaTransportControlsSessionManager? _manager;
     private GlobalSystemMediaTransportControlsSession? _activeSession;
@@ -22,10 +24,17 @@ public sealed class SmtcService : IDisposable
     private string? _currentThumbDataUrl;
     private string _lastEmittedSignature = string.Empty;
     private CancellationTokenSource? _thumbRetryCts;
-    private Timer? _cloudMusicPollTimer;
-    private string _lastCloudMusicWindowTitle = string.Empty;
-    private bool _usingCloudMusicWindowFallback;
+    private Timer? _windowFallbackTimer;
+    private string _lastFallbackSignature = string.Empty;
+    private string _lastFallbackPlayerKind = string.Empty;
+    private bool _usingWindowFallback;
     private bool _disposed;
+
+    [GeneratedRegex(@"^(?:\[正在播放\]|【正在播放】)\s*", RegexOptions.IgnoreCase | RegexOptions.Compiled)]
+    private static partial Regex LeadingPlayingTagRegex();
+
+    [GeneratedRegex(@"\s*[-–—|·]\s*(?:酷狗音乐|酷我音乐|网易云音乐|汽水音乐|QQ音乐|KuGou(?:\s*Music)?|KuWo(?:\s*Music)?|NetEase\s*Cloud\s*Music|Soda\s*Music)\s*$", RegexOptions.IgnoreCase | RegexOptions.Compiled)]
+    private static partial Regex TrailingPlayerBrandRegex();
 
     public event Action<NowPlayingState>? PlaybackStateChanged;
     public event Action<double, double>? TimelineUpdated;
@@ -40,13 +49,13 @@ public sealed class SmtcService : IDisposable
             _manager.SessionsChanged += OnSessionsChanged;
             _manager.CurrentSessionChanged += OnCurrentSessionChanged;
             await BindSupportedSessionAsync();
-            StartCloudMusicFallbackPolling();
+            StartWindowFallbackPolling();
         }
         catch (Exception ex)
         {
             System.Diagnostics.Debug.WriteLine($"[SMTC] Failed to initialize: {ex.Message}");
             EmitDisconnected();
-            StartCloudMusicFallbackPolling();
+            StartWindowFallbackPolling();
         }
     }
 
@@ -72,7 +81,7 @@ public sealed class SmtcService : IDisposable
     {
         try
         {
-            if (_usingCloudMusicWindowFallback)
+            if (_usingWindowFallback)
             {
                 SendMediaVirtualKey(0xB3); // VK_MEDIA_PLAY_PAUSE
                 return;
@@ -89,7 +98,7 @@ public sealed class SmtcService : IDisposable
     {
         try
         {
-            if (_usingCloudMusicWindowFallback)
+            if (_usingWindowFallback)
             {
                 SendMediaVirtualKey(0xB0); // VK_MEDIA_NEXT_TRACK
                 return;
@@ -106,7 +115,7 @@ public sealed class SmtcService : IDisposable
     {
         try
         {
-            if (_usingCloudMusicWindowFallback)
+            if (_usingWindowFallback)
             {
                 SendMediaVirtualKey(0xB1); // VK_MEDIA_PREV_TRACK
                 return;
@@ -204,7 +213,7 @@ public sealed class SmtcService : IDisposable
         {
             await ReadSessionStateAsync(_activeSession, forceEmit: true);
         }
-        else if (!TryEmitCloudMusicWindowFallback(forceEmit: true))
+        else if (!TryEmitWindowFallback(forceEmit: true))
         {
             EmitDisconnected();
         }
@@ -326,14 +335,18 @@ public sealed class SmtcService : IDisposable
             var sourceAppId = session.SourceAppUserModelId ?? string.Empty;
             var isSpotifyAdOrIdle = IsSpotifySession(sourceAppId)
                 && IsSpotifyAdOrPlaceholder(mediaProps?.Title, mediaProps?.Artist);
+            var isDomesticAd = IsDomesticMusicSession(sourceAppId)
+                && string.Equals(mediaProps?.Title?.Trim(), "广告", StringComparison.OrdinalIgnoreCase)
+                && string.IsNullOrWhiteSpace(mediaProps?.Artist);
 
             if (mediaProps == null || string.IsNullOrWhiteSpace(mediaProps.Title)
                 || isSpotifyAdOrIdle
+                || isDomesticAd
                 || (!isPlaying && IsIdlePlaceholderTitle(mediaProps.Title)))
             {
-                if (_usingCloudMusicWindowFallback || TryReadCloudMusicWindowTrack(out _, out _, out _))
+                if (_usingWindowFallback || TryReadFallbackDesktopTrack(out _, out _, out _, out _))
                 {
-                    // Release lock below and let NetEase window-title fallback take over
+                    // Release lock below and let desktop window-title fallback take over
                     scheduleThumbRetry = false;
                 }
                 else
@@ -343,21 +356,21 @@ public sealed class SmtcService : IDisposable
                 return;
             }
 
-            // Active SMTC playback always takes precedence over NetEase window-title fallback
-            if (isPlaying || IsCloudMusicSession(sourceAppId))
+            // Active SMTC playback always takes precedence over desktop window-title fallback
+            if (isPlaying || HasLiveSmtcSessionForKind(ResolveFallbackKindFromAppId(sourceAppId)))
             {
-                _usingCloudMusicWindowFallback = false;
+                _usingWindowFallback = false;
             }
-            else if (_usingCloudMusicWindowFallback)
+            else if (_usingWindowFallback)
             {
-                // Keep showing NetEase window fallback while other SMTC sessions are merely Paused
+                // Keep showing desktop window fallback while other SMTC sessions are merely Paused
                 return;
             }
 
             var timeline = session.GetTimelineProperties();
 
             var rawTitle = mediaProps.Title?.Trim() ?? string.Empty;
-            var displayTitle = (IsQQMusicSession(sourceAppId) || IsCloudMusicSession(sourceAppId))
+            var displayTitle = IsDomesticMusicSession(sourceAppId)
                 ? MetadataCleaner.StripExplicitCleanTag(rawTitle)
                 : rawTitle;
             var rawArtist = mediaProps.Artist?.Trim() ?? string.Empty;
@@ -569,17 +582,70 @@ public sealed class SmtcService : IDisposable
         return "image/jpeg";
     }
 
-    private static bool IsIdlePlaceholderTitle(string? title)
+    public static bool IsIdlePlaceholderTitle(string? title)
     {
         if (string.IsNullOrWhiteSpace(title)) return true;
         var t = title.Trim();
         return t.Equals("未在播放", StringComparison.OrdinalIgnoreCase)
             || t.Equals("Not Playing", StringComparison.OrdinalIgnoreCase)
+            || t.Equals("正在播放", StringComparison.OrdinalIgnoreCase)
+            || t.Equals("广告", StringComparison.OrdinalIgnoreCase)
             || t.Equals("网易云音乐", StringComparison.OrdinalIgnoreCase)
             || t.Equals("NetEase Cloud Music", StringComparison.OrdinalIgnoreCase)
             || t.Equals("Apple Music", StringComparison.OrdinalIgnoreCase)
             || t.Equals("QQ音乐", StringComparison.OrdinalIgnoreCase)
-            || t.Equals("Spotify", StringComparison.OrdinalIgnoreCase);
+            || t.Equals("Spotify", StringComparison.OrdinalIgnoreCase)
+            || t.Equals("汽水音乐", StringComparison.OrdinalIgnoreCase)
+            || t.Equals("Soda Music", StringComparison.OrdinalIgnoreCase)
+            || t.Equals("酷狗音乐", StringComparison.OrdinalIgnoreCase)
+            || t.Equals("KuGou", StringComparison.OrdinalIgnoreCase)
+            || t.Equals("酷我音乐", StringComparison.OrdinalIgnoreCase)
+            || t.Equals("KuWo", StringComparison.OrdinalIgnoreCase);
+    }
+
+    public static bool TryParseDesktopPlayerWindowTitle(string playerKind, string? rawWindowTitle, out string title, out string artist)
+    {
+        title = string.Empty;
+        artist = string.Empty;
+        if (string.IsNullOrWhiteSpace(rawWindowTitle)) return false;
+
+        var cleaned = rawWindowTitle.Trim();
+        if (IsIdlePlaceholderTitle(cleaned)) return false;
+
+        cleaned = LeadingPlayingTagRegex().Replace(cleaned, string.Empty).Trim();
+        for (int i = 0; i < 2; i++)
+        {
+            var next = TrailingPlayerBrandRegex().Replace(cleaned, string.Empty).Trim();
+            if (next == cleaned) break;
+            cleaned = next;
+        }
+
+        if (string.IsNullOrWhiteSpace(cleaned) || IsIdlePlaceholderTitle(cleaned)) return false;
+
+        bool isCloudMusic = string.Equals(playerKind, "cloudmusic", StringComparison.OrdinalIgnoreCase);
+        var separators = new[] { " - ", " — ", " – " };
+        foreach (var sep in separators)
+        {
+            int idx = isCloudMusic
+                ? cleaned.LastIndexOf(sep, StringComparison.Ordinal)
+                : cleaned.IndexOf(sep, StringComparison.Ordinal);
+            if (idx <= 0 || idx + sep.Length >= cleaned.Length) continue;
+
+            var left = cleaned[..idx].Trim();
+            var right = cleaned[(idx + sep.Length)..].Trim();
+            if (string.IsNullOrWhiteSpace(left) || string.IsNullOrWhiteSpace(right)) continue;
+
+            var parsedTitle = isCloudMusic ? left : right;
+            var parsedArtist = isCloudMusic ? right : left;
+            if (IsIdlePlaceholderTitle(parsedTitle) || IsIdlePlaceholderTitle(parsedArtist))
+                return false;
+
+            title = parsedTitle;
+            artist = parsedArtist;
+            return true;
+        }
+
+        return false;
     }
 
     private static bool IsSpotifyAdOrPlaceholder(string? title, string? artist)
@@ -601,47 +667,60 @@ public sealed class SmtcService : IDisposable
         return false;
     }
 
-    private void StartCloudMusicFallbackPolling()
+    private void StartWindowFallbackPolling()
     {
-        if (_disposed || _cloudMusicPollTimer != null) return;
-        _cloudMusicPollTimer = new Timer(_ =>
+        if (_disposed || _windowFallbackTimer != null) return;
+        _windowFallbackTimer = new Timer(_ =>
         {
             if (_disposed) return;
             try
             {
-                PollCloudMusicWindowFallback();
+                PollWindowFallback();
             }
             catch { }
         }, null, TimeSpan.FromMilliseconds(400), TimeSpan.FromMilliseconds(1200));
     }
 
-    private void PollCloudMusicWindowFallback()
+    private bool HasLiveSmtcSessionForKind(string kind)
+    {
+        if (string.IsNullOrEmpty(kind)) return false;
+        foreach (var s in _watchedSessions.ToArray())
+        {
+            if (string.Equals(ResolveFallbackKindFromAppId(s.SourceAppUserModelId ?? string.Empty), kind, StringComparison.OrdinalIgnoreCase))
+                return true;
+        }
+        return false;
+    }
+
+    private static string ResolveFallbackKindFromAppId(string appId)
+    {
+        if (IsCloudMusicSession(appId)) return "cloudmusic";
+        if (IsKuGouSession(appId)) return "kugou";
+        if (IsKuWoSession(appId)) return "kuwo";
+        return string.Empty;
+    }
+
+    private void PollWindowFallback()
     {
         if (_disposed) return;
 
-        // If any SMTC session is currently Playing, or if NetEase has its own live SMTC session, SMTC is authoritative
-        bool anySmtcPlaying = false;
-        bool hasCloudMusicSmtc = false;
+        // If any SMTC session is currently Playing, SMTC is always authoritative
         foreach (var s in _watchedSessions.ToArray())
         {
-            if (IsCloudMusicSession(s.SourceAppUserModelId ?? string.Empty))
-                hasCloudMusicSmtc = true;
             if (IsSessionPlaying(s))
-                anySmtcPlaying = true;
-        }
-
-        if (anySmtcPlaying || hasCloudMusicSmtc)
-        {
-            _usingCloudMusicWindowFallback = false;
-            return;
-        }
-
-        if (!TryReadCloudMusicWindowTrack(out var rawWinTitle, out var title, out var artist))
-        {
-            if (_usingCloudMusicWindowFallback)
             {
-                _usingCloudMusicWindowFallback = false;
-                _lastCloudMusicWindowTitle = string.Empty;
+                _usingWindowFallback = false;
+                return;
+            }
+        }
+
+        if (!TryReadFallbackDesktopTrack(out var playerKind, out var rawWinTitle, out var title, out var artist))
+        {
+            if (_usingWindowFallback)
+            {
+                _usingWindowFallback = false;
+                _lastFallbackSignature = string.Empty;
+                _lastFallbackPlayerKind = string.Empty;
                 if (_activeSession != null)
                     _ = ReadSessionStateAsync(_activeSession, forceEmit: true);
                 else
@@ -650,36 +729,39 @@ public sealed class SmtcService : IDisposable
             return;
         }
 
-        bool titleChanged = !string.Equals(_lastCloudMusicWindowTitle, rawWinTitle, StringComparison.Ordinal);
+        var fallbackSig = $"{playerKind}|{rawWinTitle}";
+        bool changed = !string.Equals(_lastFallbackSignature, fallbackSig, StringComparison.Ordinal);
         bool currentIsIdleOrDisconnected = !CurrentState.IsConnected || IsIdlePlaceholderTitle(CurrentState.Title);
-        bool cloudMusicInForeground = IsCloudMusicForegroundWindow();
+        bool fallbackInForeground = IsProcessForegroundForKind(playerKind);
 
-        if (_usingCloudMusicWindowFallback || titleChanged || currentIsIdleOrDisconnected || cloudMusicInForeground)
+        if (_usingWindowFallback || changed || currentIsIdleOrDisconnected || fallbackInForeground)
         {
-            _lastCloudMusicWindowTitle = rawWinTitle;
-            EmitCloudMusicWindowTrack(title, artist, forceEmit: false);
+            _lastFallbackSignature = fallbackSig;
+            _lastFallbackPlayerKind = playerKind;
+            EmitWindowFallbackTrack(playerKind, title, artist, forceEmit: false);
         }
     }
 
-    private bool TryEmitCloudMusicWindowFallback(bool forceEmit)
+    private bool TryEmitWindowFallback(bool forceEmit)
     {
-        if (!TryReadCloudMusicWindowTrack(out var rawWinTitle, out var title, out var artist))
+        if (!TryReadFallbackDesktopTrack(out var playerKind, out var rawWinTitle, out var title, out var artist))
             return false;
-        _lastCloudMusicWindowTitle = rawWinTitle;
-        EmitCloudMusicWindowTrack(title, artist, forceEmit);
+        _lastFallbackSignature = $"{playerKind}|{rawWinTitle}";
+        _lastFallbackPlayerKind = playerKind;
+        EmitWindowFallbackTrack(playerKind, title, artist, forceEmit);
         return true;
     }
 
-    private void EmitCloudMusicWindowTrack(string title, string artist, bool forceEmit)
+    private void EmitWindowFallbackTrack(string playerKind, string title, string artist, bool forceEmit)
     {
         var displayTitle = MetadataCleaner.StripExplicitCleanTag(title);
         var trackKey = MetadataCleaner.BuildTrackKey(artist, displayTitle);
         var artistKey = MetadataCleaner.BuildArtistKey(artist);
-        var sig = $"NCMWIN|{trackKey}";
-        if (!forceEmit && _usingCloudMusicWindowFallback && sig == _lastEmittedSignature)
+        var sig = $"WINFALLBACK|{playerKind}|{trackKey}";
+        if (!forceEmit && _usingWindowFallback && sig == _lastEmittedSignature)
             return;
 
-        _usingCloudMusicWindowFallback = true;
+        _usingWindowFallback = true;
         _lastEmittedSignature = sig;
         _lastAlbumKey = string.Empty;
         _lastTrackKey = trackKey;
@@ -702,7 +784,7 @@ public sealed class SmtcService : IDisposable
             ArtworkDataUrl = null,
             PositionSeconds = 0,
             DurationSeconds = 0,
-            SourceAppId = "cloudmusic.exe",
+            SourceAppId = $"windowfallback::{playerKind}",
             UpdatedAt = DateTimeOffset.UtcNow
         };
 
@@ -710,50 +792,109 @@ public sealed class SmtcService : IDisposable
         PlaybackStateChanged?.Invoke(state);
     }
 
-    private static bool TryReadCloudMusicWindowTrack(out string rawWindowTitle, out string title, out string artist)
+    private bool TryReadFallbackDesktopTrack(out string playerKind, out string rawWindowTitle, out string title, out string artist)
     {
+        playerKind = string.Empty;
         rawWindowTitle = string.Empty;
         title = string.Empty;
         artist = string.Empty;
 
+        var smtcPresentKinds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var s in _watchedSessions.ToArray())
+        {
+            var k = ResolveFallbackKindFromAppId(s.SourceAppUserModelId ?? string.Empty);
+            if (!string.IsNullOrEmpty(k)) smtcPresentKinds.Add(k);
+        }
+
+        var fg = GetForegroundWindow();
+        var candidates = new List<(string Kind, string RawTitle, string Title, string Artist, bool IsForeground)>();
+
         try
         {
-            var procs = Process.GetProcessesByName("cloudmusic");
-            try
+            EnumWindows((hwnd, _) =>
             {
-                foreach (var p in procs)
+                if (!IsWindowVisible(hwnd)) return true;
+
+                int exStyle = GetWindowLong(hwnd, GWL_EXSTYLE);
+                if ((exStyle & WS_EX_TOOLWINDOW) != 0) return true;
+
+                GetWindowThreadProcessId(hwnd, out uint pid);
+                if (pid == 0) return true;
+
+                string procName;
+                try
                 {
-                    if (p.MainWindowHandle == IntPtr.Zero) continue;
-                    var wt = (p.MainWindowTitle ?? string.Empty).Trim();
-                    if (string.IsNullOrWhiteSpace(wt) || IsIdlePlaceholderTitle(wt)) continue;
-
-                    // NetEase Cloud Music main window title format: "<Song Title> - <Artist>"
-                    int sep = wt.LastIndexOf(" - ", StringComparison.Ordinal);
-                    if (sep <= 0 || sep + 3 >= wt.Length) continue;
-
-                    var parsedTitle = wt[..sep].Trim();
-                    var parsedArtist = wt[(sep + 3)..].Trim();
-                    if (string.IsNullOrWhiteSpace(parsedTitle) || string.IsNullOrWhiteSpace(parsedArtist))
-                        continue;
-
-                    rawWindowTitle = wt;
-                    title = parsedTitle;
-                    artist = parsedArtist;
+                    using var proc = Process.GetProcessById((int)pid);
+                    procName = proc.ProcessName;
+                }
+                catch
+                {
                     return true;
                 }
-            }
-            finally
-            {
-                foreach (var p in procs) p.Dispose();
-            }
+
+                string kind = ResolveFallbackKindFromProcessName(procName);
+                if (string.IsNullOrEmpty(kind) || smtcPresentKinds.Contains(kind))
+                    return true;
+
+                var cls = GetWindowClassName(hwnd);
+                if (IsLyricOrAuxiliaryClass(cls)) return true;
+
+                var wt = GetWindowTitle(hwnd).Trim();
+                if (string.IsNullOrWhiteSpace(wt) || IsIdlePlaceholderTitle(wt)) return true;
+                if (wt.Contains("桌面歌词", StringComparison.OrdinalIgnoreCase)
+                    || wt.Contains("歌词", StringComparison.OrdinalIgnoreCase)
+                    || wt.Contains("Desktop Lyric", StringComparison.OrdinalIgnoreCase))
+                    return true;
+
+                if (!TryParseDesktopPlayerWindowTitle(kind, wt, out var pTitle, out var pArtist))
+                    return true;
+
+                candidates.Add((kind, wt, pTitle, pArtist, hwnd == fg));
+                return true;
+            }, IntPtr.Zero);
         }
         catch { }
 
-        return false;
+        if (candidates.Count == 0) return false;
+
+        var chosen = candidates.FirstOrDefault(c => c.IsForeground);
+        if (string.IsNullOrEmpty(chosen.Kind) && !string.IsNullOrEmpty(_lastFallbackPlayerKind))
+        {
+            chosen = candidates.FirstOrDefault(c => string.Equals(c.Kind, _lastFallbackPlayerKind, StringComparison.OrdinalIgnoreCase));
+        }
+        if (string.IsNullOrEmpty(chosen.Kind))
+        {
+            chosen = candidates[0];
+        }
+
+        playerKind = chosen.Kind;
+        rawWindowTitle = chosen.RawTitle;
+        title = chosen.Title;
+        artist = chosen.Artist;
+        return true;
     }
 
-    private static bool IsCloudMusicForegroundWindow()
+    private static string ResolveFallbackKindFromProcessName(string procName)
     {
+        if (string.IsNullOrWhiteSpace(procName)) return string.Empty;
+        if (procName.Equals("cloudmusic", StringComparison.OrdinalIgnoreCase)) return "cloudmusic";
+        if (procName.Contains("KuGou", StringComparison.OrdinalIgnoreCase)) return "kugou";
+        if (procName.Contains("kwmusic", StringComparison.OrdinalIgnoreCase)
+            || procName.Contains("KuWo", StringComparison.OrdinalIgnoreCase)) return "kuwo";
+        return string.Empty;
+    }
+
+    private static bool IsLyricOrAuxiliaryClass(string cls)
+    {
+        if (string.IsNullOrWhiteSpace(cls)) return false;
+        return cls.Contains("Lyric", StringComparison.OrdinalIgnoreCase)
+            || cls.Contains("DesktopLyric", StringComparison.OrdinalIgnoreCase)
+            || cls.Contains("OSD", StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static bool IsProcessForegroundForKind(string playerKind)
+    {
+        if (string.IsNullOrEmpty(playerKind)) return false;
         try
         {
             var fg = GetForegroundWindow();
@@ -761,12 +902,28 @@ public sealed class SmtcService : IDisposable
             GetWindowThreadProcessId(fg, out uint pid);
             if (pid == 0) return false;
             using var proc = Process.GetProcessById((int)pid);
-            return proc.ProcessName.Equals("cloudmusic", StringComparison.OrdinalIgnoreCase);
+            return string.Equals(ResolveFallbackKindFromProcessName(proc.ProcessName), playerKind, StringComparison.OrdinalIgnoreCase);
         }
         catch
         {
             return false;
         }
+    }
+
+    private static string GetWindowClassName(IntPtr hwnd)
+    {
+        var sb = new StringBuilder(256);
+        int len = GetClassName(hwnd, sb, sb.Capacity);
+        return len > 0 ? sb.ToString() : string.Empty;
+    }
+
+    private static string GetWindowTitle(IntPtr hwnd)
+    {
+        int len = GetWindowTextLength(hwnd);
+        if (len <= 0) return string.Empty;
+        var sb = new StringBuilder(len + 1);
+        GetWindowText(hwnd, sb, sb.Capacity);
+        return sb.ToString();
     }
 
     private static void SendMediaVirtualKey(byte vk)
@@ -777,6 +934,29 @@ public sealed class SmtcService : IDisposable
         keybd_event(vk, 0, KEYEVENTF_EXTENDEDKEY | KEYEVENTF_KEYUP, UIntPtr.Zero);
     }
 
+    private const int GWL_EXSTYLE = -20;
+    private const int WS_EX_TOOLWINDOW = 0x00000080;
+
+    private delegate bool EnumWindowsProc(IntPtr hWnd, IntPtr lParam);
+
+    [DllImport("user32.dll")]
+    private static extern bool EnumWindows(EnumWindowsProc lpEnumFunc, IntPtr lParam);
+
+    [DllImport("user32.dll")]
+    private static extern bool IsWindowVisible(IntPtr hWnd);
+
+    [DllImport("user32.dll")]
+    private static extern int GetWindowLong(IntPtr hWnd, int nIndex);
+
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    private static extern int GetClassName(IntPtr hWnd, StringBuilder lpClassName, int nMaxCount);
+
+    [DllImport("user32.dll")]
+    private static extern int GetWindowTextLength(IntPtr hWnd);
+
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    private static extern int GetWindowText(IntPtr hWnd, StringBuilder lpString, int nMaxCount);
+
     [DllImport("user32.dll")]
     private static extern IntPtr GetForegroundWindow();
 
@@ -786,39 +966,68 @@ public sealed class SmtcService : IDisposable
     [DllImport("user32.dll")]
     private static extern void keybd_event(byte bVk, byte bScan, uint dwFlags, UIntPtr dwExtraInfo);
 
-    private static bool IsAppleMusicSession(string appId)
+    public static bool IsAppleMusicSession(string appId)
     {
         if (string.IsNullOrWhiteSpace(appId)) return false;
         return appId.Contains("AppleMusic", StringComparison.OrdinalIgnoreCase)
             || appId.Contains("AppleInc.AppleMusicWin", StringComparison.OrdinalIgnoreCase);
     }
 
-    private static bool IsQQMusicSession(string appId)
+    public static bool IsQQMusicSession(string appId)
     {
         if (string.IsNullOrWhiteSpace(appId)) return false;
         return appId.Contains("QQMusic", StringComparison.OrdinalIgnoreCase);
     }
 
-    private static bool IsCloudMusicSession(string appId)
+    public static bool IsCloudMusicSession(string appId)
     {
         if (string.IsNullOrWhiteSpace(appId)) return false;
         return appId.Contains("cloudmusic", StringComparison.OrdinalIgnoreCase)
             || appId.Contains("NetEase", StringComparison.OrdinalIgnoreCase);
     }
 
-    private static bool IsSpotifySession(string appId)
+    public static bool IsSpotifySession(string appId)
     {
         if (string.IsNullOrWhiteSpace(appId)) return false;
         return appId.Contains("Spotify.exe", StringComparison.OrdinalIgnoreCase)
             || appId.Contains("SpotifyAB.SpotifyMusic", StringComparison.OrdinalIgnoreCase);
     }
 
-    private static bool IsSupportedSession(string appId)
+    public static bool IsSodaMusicSession(string appId)
+    {
+        if (string.IsNullOrWhiteSpace(appId)) return false;
+        return appId.Contains("SodaMusic", StringComparison.OrdinalIgnoreCase)
+            || appId.Contains("Qishui", StringComparison.OrdinalIgnoreCase)
+            || appId.Contains("com.luna.music", StringComparison.OrdinalIgnoreCase);
+    }
+
+    public static bool IsKuGouSession(string appId)
+    {
+        if (string.IsNullOrWhiteSpace(appId)) return false;
+        return appId.Contains("KuGou", StringComparison.OrdinalIgnoreCase);
+    }
+
+    public static bool IsKuWoSession(string appId)
+    {
+        if (string.IsNullOrWhiteSpace(appId)) return false;
+        return appId.Contains("kwmusic", StringComparison.OrdinalIgnoreCase)
+            || appId.Contains("KuWo", StringComparison.OrdinalIgnoreCase);
+    }
+
+    public static bool IsDomesticMusicSession(string appId)
+    {
+        return IsQQMusicSession(appId)
+            || IsCloudMusicSession(appId)
+            || IsSodaMusicSession(appId)
+            || IsKuGouSession(appId)
+            || IsKuWoSession(appId);
+    }
+
+    public static bool IsSupportedSession(string appId)
     {
         return IsAppleMusicSession(appId)
-            || IsQQMusicSession(appId)
-            || IsCloudMusicSession(appId)
-            || IsSpotifySession(appId);
+            || IsSpotifySession(appId)
+            || IsDomesticMusicSession(appId);
     }
 
     private void EmitDisconnected()
@@ -845,8 +1054,8 @@ public sealed class SmtcService : IDisposable
     {
         if (_disposed) return;
         _disposed = true;
-        _cloudMusicPollTimer?.Dispose();
-        _cloudMusicPollTimer = null;
+        _windowFallbackTimer?.Dispose();
+        _windowFallbackTimer = null;
         _thumbRetryCts?.Cancel();
         _thumbRetryCts?.Dispose();
         DetachActiveSession(_activeSession);

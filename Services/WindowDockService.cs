@@ -17,6 +17,7 @@ public sealed class WindowDockService : IDisposable
     private bool _isHoverPeek;
     private bool _holdOpenForInteraction;
     private bool _modalDialogOpen;
+    private bool _autoRetractPending;
     private DateTime? _hoverEnterUtc;
     private DateTime? _hoverLeaveUtc;
     private DateTime _suppressHoverUntilUtc = DateTime.MinValue;
@@ -35,6 +36,8 @@ public sealed class WindowDockService : IDisposable
     private DateTime _lastWindowScanUtc = DateTime.MinValue;
 
     public event Action<bool, bool>? DockModeChanged; // (isDrawerMode, isCollapsed)
+    public event Action? AutoRetractRequested;
+    public event Action? AutoRetractCancelled;
 
     public bool IsDrawerMode => _isDrawerMode;
     public bool IsCollapsed => _isCollapsed;
@@ -126,8 +129,15 @@ public sealed class WindowDockService : IDisposable
         if (sourceAppId.Contains("cloudmusic", StringComparison.OrdinalIgnoreCase)
             || sourceAppId.Contains("NetEase", StringComparison.OrdinalIgnoreCase)) return "cloudmusic";
         if (sourceAppId.Contains("QQMusic", StringComparison.OrdinalIgnoreCase)) return "qqmusic";
+        if (sourceAppId.Contains("SodaMusic", StringComparison.OrdinalIgnoreCase)
+            || sourceAppId.Contains("Qishui", StringComparison.OrdinalIgnoreCase)
+            || sourceAppId.Contains("com.luna.music", StringComparison.OrdinalIgnoreCase)) return "sodamusic";
+        if (sourceAppId.Contains("KuGou", StringComparison.OrdinalIgnoreCase)) return "kugou";
+        if (sourceAppId.Contains("kwmusic", StringComparison.OrdinalIgnoreCase)
+            || sourceAppId.Contains("KuWo", StringComparison.OrdinalIgnoreCase)) return "kuwo";
         if (sourceAppId.Contains("Spotify.exe", StringComparison.OrdinalIgnoreCase)
-            || sourceAppId.Contains("SpotifyAB.SpotifyMusic", StringComparison.OrdinalIgnoreCase)) return "spotify";
+            || sourceAppId.Contains("SpotifyAB.SpotifyMusic", StringComparison.OrdinalIgnoreCase)
+            || sourceAppId.Contains("spotify", StringComparison.OrdinalIgnoreCase)) return "spotify";
         if (sourceAppId.Contains("AppleMusic", StringComparison.OrdinalIgnoreCase)
             || sourceAppId.Contains("AppleInc.AppleMusicWin", StringComparison.OrdinalIgnoreCase)) return "apple";
         return string.Empty;
@@ -142,8 +152,37 @@ public sealed class WindowDockService : IDisposable
         }
     }
 
+    public void ClearPendingAutoRetract()
+    {
+        _autoRetractPending = false;
+        _hoverLeaveUtc = null;
+    }
+
+    public void CommitAutoRetractCollapse()
+    {
+        _autoRetractPending = false;
+        _hoverLeaveUtc = null;
+        if (_isCollapsed) return;
+
+        _isHoverPeek = false;
+        _suppressHoverUntilUtc = DateTime.UtcNow.AddMilliseconds(450);
+
+        if (_dockSide == "floating")
+        {
+            _savedFloatLeft = _companionWindow.Left;
+            _savedFloatTop = _companionWindow.Top;
+            _savedFloatHeight = _companionWindow.Height;
+        }
+
+        _isCollapsed = true;
+        SyncTimerInterval();
+        UpdatePosition();
+        DockModeChanged?.Invoke(_isDrawerMode, _isCollapsed);
+    }
+
     public void PinOpen()
     {
+        _autoRetractPending = false;
         if (!_isHoverPeek) return;
         _isHoverPeek = false;
         _hoverLeaveUtc = null;
@@ -171,6 +210,7 @@ public sealed class WindowDockService : IDisposable
 
     public void SetCollapsed(bool collapsed)
     {
+        _autoRetractPending = false;
         if (collapsed == _isCollapsed)
         {
             if (!collapsed && _isHoverPeek)
@@ -225,6 +265,7 @@ public sealed class WindowDockService : IDisposable
         _hiddenToTray = hidden;
         if (hidden)
         {
+            _autoRetractPending = false;
             _forceVisible = false;
             _isHoverPeek = false;
             _hoverEnterUtc = null;
@@ -603,6 +644,7 @@ public sealed class WindowDockService : IDisposable
             if (_holdOpenForInteraction)
             {
                 _hoverLeaveUtc = null;
+                _autoRetractPending = false;
                 return;
             }
 
@@ -621,29 +663,59 @@ public sealed class WindowDockService : IDisposable
             if (inside)
             {
                 _hoverLeaveUtc = null;
+                if (_autoRetractPending)
+                {
+                    _autoRetractPending = false;
+                    AutoRetractCancelled?.Invoke();
+                }
             }
-            else
+            else if (!_autoRetractPending)
             {
                 _hoverLeaveUtc ??= now;
                 if ((now - _hoverLeaveUtc.Value).TotalMilliseconds >= 420)
                 {
-                    _hoverLeaveUtc = null;
-                    _isHoverPeek = false;
-
-                    if (_dockSide == "floating")
+                    if (AutoRetractRequested != null)
                     {
-                        _savedFloatLeft = _companionWindow.Left;
-                        _savedFloatTop = _companionWindow.Top;
-                        _savedFloatHeight = _companionWindow.Height;
+                        _autoRetractPending = true;
+                        AutoRetractRequested.Invoke();
                     }
-
-                    _isCollapsed = true;
-                    SyncTimerInterval();
-                    UpdatePosition();
-                    DockModeChanged?.Invoke(_isDrawerMode, _isCollapsed);
+                    else
+                    {
+                        CommitAutoRetractCollapse();
+                    }
                 }
             }
         }
+    }
+
+    private static bool IsIgnoredAuxiliaryWindow(IntPtr hwnd, string title, string cls)
+    {
+        if (IsIconic(hwnd)) return true;
+        int exStyle = GetWindowLong(hwnd, GWL_EXSTYLE);
+        if ((exStyle & WS_EX_TOOLWINDOW) != 0) return true;
+
+        if (!string.IsNullOrWhiteSpace(cls)
+            && (cls.Contains("Lyric", StringComparison.OrdinalIgnoreCase)
+                || cls.Contains("DesktopLyric", StringComparison.OrdinalIgnoreCase)
+                || cls.Contains("OSD", StringComparison.OrdinalIgnoreCase)
+                || cls.Contains("Mini", StringComparison.OrdinalIgnoreCase)
+                || cls.Contains("Notify", StringComparison.OrdinalIgnoreCase)
+                || cls.Contains("Popup", StringComparison.OrdinalIgnoreCase)
+                || cls.Contains("Splash", StringComparison.OrdinalIgnoreCase)))
+        {
+            return true;
+        }
+
+        if (!string.IsNullOrWhiteSpace(title)
+            && (title.Contains("桌面歌词", StringComparison.OrdinalIgnoreCase)
+                || title.Contains("歌词", StringComparison.OrdinalIgnoreCase)
+                || title.Contains("Desktop Lyric", StringComparison.OrdinalIgnoreCase)
+                || title.Contains("迷你模式", StringComparison.OrdinalIgnoreCase)))
+        {
+            return true;
+        }
+
+        return false;
     }
 
     private static IntPtr FindHostMusicWindow(IntPtr selfHwnd, string preferredPlayer)
@@ -659,6 +731,13 @@ public sealed class WindowDockService : IDisposable
         IntPtr bestSpotify = IntPtr.Zero;
         long bestSpotifyArea = 0;
         bool bestSpotifyIsChrome = false;
+        IntPtr bestSoda = IntPtr.Zero;
+        long bestSodaArea = 0;
+        bool bestSodaIsChrome = false;
+        IntPtr bestKuGou = IntPtr.Zero;
+        long bestKuGouArea = 0;
+        IntPtr bestKuWo = IntPtr.Zero;
+        long bestKuWoArea = 0;
 
         EnumWindows((hwnd, _) =>
         {
@@ -799,51 +878,106 @@ public sealed class WindowDockService : IDisposable
                     }
                 }
             }
+            else if (procName.Contains("SodaMusic", StringComparison.OrdinalIgnoreCase)
+                || procName.Contains("Qishui", StringComparison.OrdinalIgnoreCase))
+            {
+                var cls = GetWindowClassName(hwnd);
+                var title = GetWindowTitle(hwnd);
+                if (IsIgnoredAuxiliaryWindow(hwnd, title, cls)) return true;
+
+                if (TryGetVisualRect(hwnd, out var rect))
+                {
+                    long w = rect.Right - rect.Left;
+                    long h = rect.Bottom - rect.Top;
+                    long area = w * h;
+                    if (w >= 420 && h >= 320)
+                    {
+                        bool isChrome = cls.StartsWith("Chrome_WidgetWin_", StringComparison.OrdinalIgnoreCase);
+                        if (bestSoda == IntPtr.Zero
+                            || (isChrome && !bestSodaIsChrome)
+                            || (isChrome == bestSodaIsChrome && area > bestSodaArea))
+                        {
+                            bestSoda = hwnd;
+                            bestSodaArea = area;
+                            bestSodaIsChrome = isChrome;
+                        }
+                    }
+                }
+            }
+            else if (procName.Contains("KuGou", StringComparison.OrdinalIgnoreCase))
+            {
+                var cls = GetWindowClassName(hwnd);
+                var title = GetWindowTitle(hwnd);
+                if (IsIgnoredAuxiliaryWindow(hwnd, title, cls)) return true;
+
+                if (TryGetVisualRect(hwnd, out var rect))
+                {
+                    long w = rect.Right - rect.Left;
+                    long h = rect.Bottom - rect.Top;
+                    long area = w * h;
+                    if (w >= 480 && h >= 360 && area > bestKuGouArea)
+                    {
+                        bestKuGou = hwnd;
+                        bestKuGouArea = area;
+                    }
+                }
+            }
+            else if (procName.Contains("kwmusic", StringComparison.OrdinalIgnoreCase)
+                || procName.Contains("KuWo", StringComparison.OrdinalIgnoreCase))
+            {
+                var cls = GetWindowClassName(hwnd);
+                var title = GetWindowTitle(hwnd);
+                if (IsIgnoredAuxiliaryWindow(hwnd, title, cls)) return true;
+
+                if (TryGetVisualRect(hwnd, out var rect))
+                {
+                    long w = rect.Right - rect.Left;
+                    long h = rect.Bottom - rect.Top;
+                    long area = w * h;
+                    if (w >= 480 && h >= 360 && area > bestKuWoArea)
+                    {
+                        bestKuWo = hwnd;
+                        bestKuWoArea = area;
+                    }
+                }
+            }
 
             return true;
         }, IntPtr.Zero);
 
-        if (preferredPlayer == "spotify")
+        (string Kind, IntPtr Hwnd)[] allCandidates =
+        [
+            ("apple", bestApple),
+            ("spotify", bestSpotify),
+            ("qqmusic", bestQq),
+            ("cloudmusic", bestNcm),
+            ("sodamusic", bestSoda),
+            ("kugou", bestKuGou),
+            ("kuwo", bestKuWo)
+        ];
+
+        if (!string.IsNullOrEmpty(preferredPlayer))
         {
-            if (bestSpotify != IntPtr.Zero) return bestSpotify;
-            if (bestApple != IntPtr.Zero) return bestApple;
-            if (bestQq != IntPtr.Zero) return bestQq;
-            return bestNcm;
-        }
-        if (preferredPlayer == "cloudmusic")
-        {
-            if (bestNcm != IntPtr.Zero) return bestNcm;
-            if (bestQq != IntPtr.Zero) return bestQq;
-            if (bestSpotify != IntPtr.Zero) return bestSpotify;
-            return bestApple;
-        }
-        if (preferredPlayer == "qqmusic")
-        {
-            if (bestQq != IntPtr.Zero) return bestQq;
-            if (bestNcm != IntPtr.Zero) return bestNcm;
-            if (bestSpotify != IntPtr.Zero) return bestSpotify;
-            return bestApple;
-        }
-        if (preferredPlayer == "apple")
-        {
-            if (bestApple != IntPtr.Zero) return bestApple;
-            if (bestSpotify != IntPtr.Zero) return bestSpotify;
-            if (bestQq != IntPtr.Zero) return bestQq;
-            return bestNcm;
+            foreach (var c in allCandidates)
+            {
+                if (c.Kind == preferredPlayer && c.Hwnd != IntPtr.Zero) return c.Hwnd;
+            }
         }
 
-        // No active playback preference yet: prefer whichever supported player is currently foreground
+        // Prefer whichever supported player is currently foreground
         var fg = GetForegroundWindow();
         var fgRoot = fg != IntPtr.Zero ? GetAncestor(fg, GA_ROOT) : IntPtr.Zero;
-        if (bestSpotify != IntPtr.Zero && (fg == bestSpotify || fgRoot == bestSpotify)) return bestSpotify;
-        if (bestNcm != IntPtr.Zero && (fg == bestNcm || fgRoot == bestNcm)) return bestNcm;
-        if (bestQq != IntPtr.Zero && (fg == bestQq || fgRoot == bestQq)) return bestQq;
-        if (bestApple != IntPtr.Zero && (fg == bestApple || fgRoot == bestApple)) return bestApple;
+        foreach (var c in allCandidates)
+        {
+            if (c.Hwnd != IntPtr.Zero && (fg == c.Hwnd || fgRoot == c.Hwnd)) return c.Hwnd;
+        }
 
-        if (bestApple != IntPtr.Zero) return bestApple;
-        if (bestSpotify != IntPtr.Zero) return bestSpotify;
-        if (bestQq != IntPtr.Zero) return bestQq;
-        return bestNcm;
+        // Fallback default priority order
+        foreach (var c in allCandidates)
+        {
+            if (c.Hwnd != IntPtr.Zero) return c.Hwnd;
+        }
+        return IntPtr.Zero;
     }
 
     private static string GetWindowClassName(IntPtr hwnd)

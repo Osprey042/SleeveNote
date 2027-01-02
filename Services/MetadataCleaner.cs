@@ -258,6 +258,7 @@ public static partial class MetadataCleaner
         {
             if (artist.Equals(protectedName, StringComparison.OrdinalIgnoreCase)
                 || artist.StartsWith(protectedName + ",", StringComparison.OrdinalIgnoreCase)
+                || artist.StartsWith(protectedName + "、", StringComparison.OrdinalIgnoreCase)
                 || artist.StartsWith(protectedName + " &", StringComparison.OrdinalIgnoreCase))
             {
                 return protectedName;
@@ -272,6 +273,16 @@ public static partial class MetadataCleaner
                 && !parts[1].StartsWith("New ", StringComparison.OrdinalIgnoreCase))
             {
                 artist = parts[0].Trim();
+            }
+        }
+
+        // Chinese enumeration comma "、" used by KuGou / KuWo / SodaMusic / NetEase for collaborating artists
+        if (artist.Contains('、'))
+        {
+            var enumParts = artist.Split('、', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+            if (enumParts.Length >= 2 && enumParts[0].Length >= 2)
+            {
+                artist = enumParts[0];
             }
         }
 

@@ -439,5 +439,62 @@ Test("OfflineRankingsService loads merged IFPI entries without upstream spelling
         "F*CK LOVE merged entries missing expected years/ranks");
 });
 
+// 13. SmtcService Soda/KuGou/KuWo detection & placeholder filtering
+Test("SmtcService supports SodaMusic, KuGou, KuWo and filters idle placeholders", () =>
+{
+    Assert(SmtcService.IsSupportedSession("SodaMusic.exe"), "SodaMusic.exe should be supported");
+    Assert(SmtcService.IsSupportedSession("Qishui.Desktop"), "Qishui should be supported");
+    Assert(SmtcService.IsSupportedSession("com.luna.music"), "com.luna.music should be supported");
+    Assert(SmtcService.IsSupportedSession("KuGou.exe"), "KuGou.exe should be supported");
+    Assert(SmtcService.IsSupportedSession("kwmusic.exe"), "kwmusic.exe should be supported");
+    Assert(SmtcService.IsSupportedSession("KuWoMusic"), "KuWoMusic should be supported");
+    Assert(SmtcService.IsDomesticMusicSession("SodaMusic.exe"), "SodaMusic should be domestic");
+    Assert(SmtcService.IsDomesticMusicSession("KuGou.exe"), "KuGou should be domestic");
+    Assert(SmtcService.IsDomesticMusicSession("kwmusic.exe"), "kwmusic should be domestic");
+    Assert(!SmtcService.IsDomesticMusicSession("Spotify.exe"), "Spotify is not domestic");
+    Assert(!SmtcService.IsSupportedSession("chrome.exe"), "chrome.exe must not be supported");
+
+    foreach (var idle in new[] { "酷狗音乐", "酷我音乐", "汽水音乐", "Soda Music", "KuGou", "KuWo", "正在播放", "广告", "" })
+    {
+        Assert(SmtcService.IsIdlePlaceholderTitle(idle), $"Should treat '{idle}' as idle placeholder");
+    }
+    Assert(!SmtcService.IsIdlePlaceholderTitle("Army of Me"), "Real song title must not be treated as placeholder");
+});
+
+// 14. Desktop window-title parsing across CloudMusic, KuGou, and KuWo
+Test("SmtcService TryParseDesktopPlayerWindowTitle parses multi-player window titles safely", () =>
+{
+    Assert(SmtcService.TryParseDesktopPlayerWindowTitle("kugou", "Taylor Swift - Style - 酷狗音乐", out var kgTitle, out var kgArtist)
+        && kgArtist == "Taylor Swift" && kgTitle == "Style",
+        $"KuGou parse failed: artist='{kgArtist}', title='{kgTitle}'");
+
+    Assert(SmtcService.TryParseDesktopPlayerWindowTitle("kuwo", "周杰伦 – 晴天 — 酷我音乐", out var kwTitle, out var kwArtist)
+        && kwArtist == "周杰伦" && kwTitle == "晴天",
+        $"KuWo parse failed: artist='{kwArtist}', title='{kwTitle}'");
+
+    Assert(SmtcService.TryParseDesktopPlayerWindowTitle("cloudmusic", "Army of Me - Björk - 网易云音乐", out var ncmTitle, out var ncmArtist)
+        && ncmTitle == "Army of Me" && ncmArtist == "Björk",
+        $"CloudMusic parse failed: artist='{ncmArtist}', title='{ncmTitle}'");
+
+    Assert(SmtcService.TryParseDesktopPlayerWindowTitle("kugou", "[正在播放] Daft Punk - Get Lucky - 酷狗音乐", out var tagTitle, out var tagArtist)
+        && tagArtist == "Daft Punk" && tagTitle == "Get Lucky",
+        $"Tagged KuGou parse failed: artist='{tagArtist}', title='{tagTitle}'");
+
+    Assert(!SmtcService.TryParseDesktopPlayerWindowTitle("kugou", "酷狗音乐", out _, out _), "Brand-only title must fail");
+    Assert(!SmtcService.TryParseDesktopPlayerWindowTitle("kuwo", "酷我音乐 - 正在播放", out _, out _), "Brand+idle title must fail");
+    Assert(!SmtcService.TryParseDesktopPlayerWindowTitle("cloudmusic", "无分隔符标题", out _, out _), "Unparseable title must fail");
+});
+
+// 15. MetadataCleaner Chinese enumeration comma "、" splitting
+Test("MetadataCleaner splits Chinese enumeration comma while protecting special artists", () =>
+{
+    Assert(MetadataCleaner.ExtractPrimaryArtist("Taylor Swift、Bon Iver") == "Taylor Swift", "Should split Taylor Swift、Bon Iver");
+    Assert(MetadataCleaner.ExtractPrimaryArtist("周杰伦、张惠妹") == "周杰伦", "Should split 周杰伦、张惠妹");
+    Assert(MetadataCleaner.ExtractPrimaryArtist("AC/DC") == "AC/DC", "AC/DC must stay protected");
+    Assert(MetadataCleaner.ExtractPrimaryArtist("Tyler, The Creator") == "Tyler, The Creator", "Tyler, The Creator must stay protected");
+    Assert(MetadataCleaner.ExtractPrimaryArtist("Tyler, The Creator、Frank Ocean") == "Tyler, The Creator", "Tyler, The Creator collab with 、 must stay protected");
+    Assert(MetadataCleaner.ExtractPrimaryArtist("Black Country, New Road") == "Black Country, New Road", "Black Country, New Road must stay protected");
+});
+
 Console.WriteLine($"SmokeTests summary: {passed} passed, {failed} failed.");
 return failed == 0 ? 0 : 1;

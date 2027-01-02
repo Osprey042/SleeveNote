@@ -7,7 +7,7 @@ $ErrorActionPreference = "Stop"
 
 Add-Type -AssemblyName System.Web
 
-$ua = @{ "User-Agent" = "SleeveNote/1.2.0 (https://github.com/Osprey042/SleeveNote; data-sync)" }
+$ua = @{ "User-Agent" = "SleeveNote/1.3.0 (https://github.com/Osprey042/SleeveNote; data-sync)" }
 
 $publications = @(
     @{ Name = "Pitchfork";            Seed = "/2024/pitchfork-the-50-best-albums-of-2024";               Order = 1 }

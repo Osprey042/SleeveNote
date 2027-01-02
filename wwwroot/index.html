@@ -66,7 +66,7 @@
             </svg>
           </div>
           <h2>等待音乐播放</h2>
-          <p>在 Apple Music、Spotify、QQ音乐或网易云音乐桌面端中播放任意欧美专辑，此处将自动呈现权威乐评高光、榜单与聆听统计。</p>
+          <p>在 Apple Music、Spotify、QQ音乐、网易云音乐、汽水音乐、酷狗音乐或酷我音乐桌面端中播放任意专辑，此处将自动呈现权威乐评高光、榜单与聆听统计。</p>
           <div class="empty-actions">
             <button class="pill-btn primary" id="btnDemoPreview">预览界面效果</button>
             <button class="pill-btn subtle" id="btnEmptyArchive">查看我的档案</button>
@@ -183,11 +183,11 @@
             </div>
             <div class="scores-grid" id="commercialGrid"></div>
             <!-- Interactive Billboard 200 Trajectory Chart -->
-            <div class="bb200-chart-card hidden" id="bb200ChartCard"></div>
+            <div class="chart-collapsible" id="bb200ChartCard"></div>
             <!-- Interactive Multi-Year Album Annual Chart Trajectory (BB200 / IFPI Album) -->
-            <div class="bb200-chart-card hidden" id="yearEndChartCard"></div>
+            <div class="chart-collapsible" id="yearEndChartCard"></div>
             <!-- Expandable Wikipedia Certified Sales Breakdown -->
-            <div class="cert-breakdown-card hidden" id="certBreakdownCard"></div>
+            <div class="chart-collapsible" id="certBreakdownCard"></div>
           </section>
 
           <!-- Single Charts & Streaming Section (Separated from Album) -->
@@ -197,9 +197,9 @@
             </div>
             <div class="scores-grid" id="singleGrid"></div>
             <!-- Interactive Single Weekly/Daily Chart Trajectory (Hot 100 / UK Singles / Spotify Global Daily) -->
-            <div class="bb200-chart-card hidden" id="singleTrajectoryCard"></div>
+            <div class="chart-collapsible" id="singleTrajectoryCard"></div>
             <!-- Interactive Multi-Year Single Annual Chart Trajectory (Hot 100 YE / IFPI Single) -->
-            <div class="bb200-chart-card hidden" id="singleYearEndChartCard"></div>
+            <div class="chart-collapsible" id="singleYearEndChartCard"></div>
           </section>
 
           <div class="sources-row hidden" id="sourcesRow">
