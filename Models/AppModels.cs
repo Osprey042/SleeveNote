@@ -214,6 +214,32 @@ public sealed class MelonLiveRankMetrics
     public string? MatchedArtist { get; set; }
 }
 
+public sealed class AppleMusicRealtimeRankMetrics
+{
+    public int Rank { get; set; }
+    public string ChangeType { get; set; } = "static"; // "up", "down", "new", "static"
+    public int? Change { get; set; }
+    public string? UpdatedLabel { get; set; } // e.g. "09:32 EST" or "2027-01-02 14:38 UTC"
+    public string? AppleMusicUrl { get; set; }
+    public string? MatchedTitle { get; set; }
+    public string? MatchedArtist { get; set; }
+    public string Source { get; set; } = "kworb"; // "kworb" or "apple_rss"
+}
+
+public sealed class AppleMusicGlobalDailyMetrics
+{
+    public int Rank { get; set; }
+    public string ChangeType { get; set; } = "static"; // "up", "down", "new", "static"
+    public int? Change { get; set; }
+    public int? UsRank { get; set; }
+    public int Days { get; set; }
+    public int Peak { get; set; }
+    public int? DaysAtPeak { get; set; }
+    public string? ChartDate { get; set; } // "YYYY-MM-DD"
+    public string? MatchedTitle { get; set; }
+    public string? MatchedArtist { get; set; }
+}
+
 public sealed class LiveCommercialMetrics
 {
     public string AlbumKey { get; set; } = string.Empty;
@@ -225,6 +251,10 @@ public sealed class LiveCommercialMetrics
     public SpotifyDailyChartRun? SpotifyDailyRun { get; set; }
     public MelonLiveRankMetrics? MelonRealtime { get; set; }
     public MelonLiveRankMetrics? MelonDaily { get; set; }
+    public AppleMusicRealtimeRankMetrics? AppleMusicUsSongRealtime { get; set; }
+    public AppleMusicGlobalDailyMetrics? AppleMusicGlobalSongDaily { get; set; }
+    public AppleMusicRealtimeRankMetrics? AppleMusicUsAlbumRealtime { get; set; }
+    public AppleMusicGlobalDailyMetrics? AppleMusicGlobalAlbumDaily { get; set; }
 }
 
 public sealed class YearEndEntry
@@ -900,6 +930,9 @@ public sealed class MelonOfflineRecord
     [JsonPropertyName("id")]
     public string? SongId { get; set; }
 
+    [JsonPropertyName("g")]
+    public string? Granularity { get; set; } // "w" (weekly) or "m" (monthly fallback)
+
     [JsonPropertyName("p")]
     public int Peak { get; set; }
 
@@ -907,10 +940,13 @@ public sealed class MelonOfflineRecord
     public int DebutRank { get; set; }
 
     [JsonPropertyName("s")]
-    public string DebutMonth { get; set; } = string.Empty;
+    public string DebutMonth { get; set; } = string.Empty; // "YYYY-MM-DD" for weekly, "YYYY-MM" for monthly
 
     [JsonPropertyName("e")]
     public string LastMonth { get; set; } = string.Empty;
+
+    [JsonPropertyName("w")]
+    public int TotalWeeks { get; set; }
 
     [JsonPropertyName("m")]
     public int TotalMonths { get; set; }
@@ -926,6 +962,19 @@ public sealed class MelonOfflineRecord
 
     [JsonPropertyName("ye")]
     public List<BbYearEndRankItem>? YearEndRanks { get; set; }
+}
+
+public sealed class MelonWeeklyChartRun
+{
+    public string? SongId { get; set; }
+    public int Peak { get; set; }
+    public int DebutRank { get; set; }
+    public string DebutDate { get; set; } = string.Empty;
+    public string LastDate { get; set; } = string.Empty;
+    public int TotalWeeks { get; set; }
+    public int WeeksAtNo1 { get; set; }
+    public int WeeksInTop10 { get; set; }
+    public List<Bb200Point> Points { get; set; } = new();
 }
 
 public sealed class MelonMonthlyChartRun
@@ -987,6 +1036,7 @@ public sealed class TrackChartAccolades
     public SpotifyDailySummary? SpotifyDaily { get; set; }
     public List<BbYearEndRankItem> Hot100YearEndRanks { get; set; } = new();
     public List<IfpiSingleRankEntry> IfpiSingleRanks { get; set; } = new();
+    public MelonWeeklyChartRun? MelonWeeklyRun { get; set; }
     public MelonMonthlyChartRun? MelonMonthlyRun { get; set; }
     public List<BbYearEndRankItem> MelonYearEndRanks { get; set; } = new();
     public Bb200ChartRun? BbJapanRun { get; set; }

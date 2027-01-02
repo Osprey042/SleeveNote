@@ -25,19 +25,25 @@ public sealed class StreamingAndHddService : IDisposable
     private readonly SemaphoreSlim _hddLock = new(1, 1);
     private readonly SemaphoreSlim _melonRealtimeLock = new(1, 1);
     private readonly SemaphoreSlim _melonDailyLock = new(1, 1);
+    private readonly SemaphoreSlim _amUsRealtimeLock = new(1, 1);
+    private readonly SemaphoreSlim _amGlobalDailyLock = new(1, 1);
     private HddChartsCache? _hddCache;
     private MelonRealtimeChartsCache? _melonRealtimeCache;
     private MelonDailyChartCache? _melonDailyCache;
+    private AppleMusicUsRealtimeCache? _amUsRealtimeCache;
+    private AppleMusicGlobalDailyCache? _amGlobalDailyCache;
 
     private static readonly TimeSpan KworbTtl = TimeSpan.FromHours(12);
     private static readonly TimeSpan HddTtl = TimeSpan.FromHours(4);
     private static readonly TimeSpan MelonRealtimeTtl = TimeSpan.FromMinutes(15);
     private static readonly TimeSpan MelonDailyTtl = TimeSpan.FromHours(2);
+    private static readonly TimeSpan AppleMusicRealtimeTtl = TimeSpan.FromMinutes(30);
+    private static readonly TimeSpan AppleMusicDailyTtl = TimeSpan.FromHours(2);
     private static readonly TimeSpan TrackChartHitTtl = TimeSpan.FromHours(24);
     private static readonly TimeSpan TrackChartMissTtl = TimeSpan.FromHours(2);
     private static readonly TimeSpan ExtArtistTtl = TimeSpan.FromDays(7);
     private static readonly TimeSpan ExtArtistMissTtl = TimeSpan.FromMinutes(20);
-    private const int CurrentDiskCacheVersion = 4;
+    private const int CurrentDiskCacheVersion = 5;
 
     private sealed class KworbArtistItem
     {
@@ -80,6 +86,50 @@ public sealed class StreamingAndHddService : IDisposable
         string? ChartDate,
         DateTimeOffset FetchedAt);
 
+    public sealed record AppleMusicUsChartRow(
+        int Rank,
+        string Artist,
+        string Title,
+        string ChangeType,
+        int? Change,
+        string? AppleMusicUrl,
+        string Source,
+        string[] NormArtistKeys,
+        string NormTitleRaw,
+        string NormTitleClean,
+        string CompactTitleClean,
+        bool IsReRecording);
+
+    public sealed record AppleMusicGlobalDailyRow(
+        int Rank,
+        string Artist,
+        string Title,
+        string ChangeType,
+        int? Change,
+        int? UsRank,
+        int Days,
+        int Peak,
+        int? DaysAtPeak,
+        string[] NormArtistKeys,
+        string NormTitleRaw,
+        string NormTitleClean,
+        string CompactTitleClean,
+        bool IsReRecording);
+
+    private sealed record AppleMusicUsRealtimeCache(
+        List<AppleMusicUsChartRow> Songs,
+        List<AppleMusicUsChartRow> Albums,
+        string? SongsUpdated,
+        string? AlbumsUpdated,
+        DateTimeOffset FetchedAt);
+
+    private sealed record AppleMusicGlobalDailyCache(
+        List<AppleMusicGlobalDailyRow> Songs,
+        List<AppleMusicGlobalDailyRow> Albums,
+        string? SongsDate,
+        string? AlbumsDate,
+        DateTimeOffset FetchedAt);
+
     private sealed class DiskCachePayload
     {
         public int Version { get; set; } = CurrentDiskCacheVersion;
@@ -90,6 +140,8 @@ public sealed class StreamingAndHddService : IDisposable
         public HddChartsCache? Hdd { get; set; }
         public MelonRealtimeChartsCache? MelonRealtime { get; set; }
         public MelonDailyChartCache? MelonDaily { get; set; }
+        public AppleMusicUsRealtimeCache? AppleMusicUsRealtime { get; set; }
+        public AppleMusicGlobalDailyCache? AppleMusicGlobalDaily { get; set; }
     }
 
     public StreamingAndHddService()
@@ -201,6 +253,14 @@ public sealed class StreamingAndHddService : IDisposable
             {
                 _melonDailyCache = payload.MelonDaily;
             }
+            if (payload.AppleMusicUsRealtime != null && now - payload.AppleMusicUsRealtime.FetchedAt < AppleMusicRealtimeTtl)
+            {
+                _amUsRealtimeCache = payload.AppleMusicUsRealtime;
+            }
+            if (payload.AppleMusicGlobalDaily != null && now - payload.AppleMusicGlobalDaily.FetchedAt < AppleMusicDailyTtl)
+            {
+                _amGlobalDailyCache = payload.AppleMusicGlobalDaily;
+            }
         }
         catch (Exception ex)
         {
@@ -234,7 +294,9 @@ public sealed class StreamingAndHddService : IDisposable
                             .ToDictionary(kv => kv.Key, kv => kv.Value),
                         Hdd = _hddCache != null && now - _hddCache.FetchedAt < HddTtl ? _hddCache : null,
                         MelonRealtime = _melonRealtimeCache != null && now - _melonRealtimeCache.FetchedAt < MelonRealtimeTtl ? _melonRealtimeCache : null,
-                        MelonDaily = _melonDailyCache != null && now - _melonDailyCache.FetchedAt < MelonDailyTtl ? _melonDailyCache : null
+                        MelonDaily = _melonDailyCache != null && now - _melonDailyCache.FetchedAt < MelonDailyTtl ? _melonDailyCache : null,
+                        AppleMusicUsRealtime = _amUsRealtimeCache != null && now - _amUsRealtimeCache.FetchedAt < AppleMusicRealtimeTtl ? _amUsRealtimeCache : null,
+                        AppleMusicGlobalDaily = _amGlobalDailyCache != null && now - _amGlobalDailyCache.FetchedAt < AppleMusicDailyTtl ? _amGlobalDailyCache : null
                     };
                     var json = JsonSerializer.Serialize(payload);
                     File.WriteAllText(_diskCachePath, json);
@@ -365,8 +427,31 @@ public sealed class StreamingAndHddService : IDisposable
             }
         }
 
+        AppleMusicRealtimeRankMetrics? amUsSongRt = null;
+        AppleMusicRealtimeRankMetrics? amUsAlbumRt = null;
+        var amRt = _amUsRealtimeCache;
+        if (amRt != null && DateTimeOffset.UtcNow - amRt.FetchedAt < AppleMusicRealtimeTtl)
+        {
+            if (!string.IsNullOrWhiteSpace(track))
+                amUsSongRt = MatchAppleMusicUsRealtime(amRt.Songs, artist, track, isAlbum: false, amRt.SongsUpdated);
+            if (!string.IsNullOrWhiteSpace(album))
+                amUsAlbumRt = MatchAppleMusicUsRealtime(amRt.Albums, artist, album, isAlbum: true, amRt.AlbumsUpdated, wikiTitle);
+        }
+
+        AppleMusicGlobalDailyMetrics? amGlobalSongDay = null;
+        AppleMusicGlobalDailyMetrics? amGlobalAlbumDay = null;
+        var amGd = _amGlobalDailyCache;
+        if (amGd != null && DateTimeOffset.UtcNow - amGd.FetchedAt < AppleMusicDailyTtl)
+        {
+            if (!string.IsNullOrWhiteSpace(track))
+                amGlobalSongDay = MatchAppleMusicGlobalDaily(amGd.Songs, artist, track, isAlbum: false, amGd.SongsDate);
+            if (!string.IsNullOrWhiteSpace(album))
+                amGlobalAlbumDay = MatchAppleMusicGlobalDaily(amGd.Albums, artist, album, isAlbum: true, amGd.AlbumsDate, wikiTitle);
+        }
+
         if (spotify == null && hddW == null && hddY == null && ukRun == null && spoDailyRun == null
-            && melonRealtime == null && melonDaily == null)
+            && melonRealtime == null && melonDaily == null
+            && amUsSongRt == null && amGlobalSongDay == null && amUsAlbumRt == null && amGlobalAlbumDay == null)
             return null;
 
         return new LiveCommercialMetrics
@@ -379,7 +464,11 @@ public sealed class StreamingAndHddService : IDisposable
             UkSinglesRun = ukRun,
             SpotifyDailyRun = spoDailyRun,
             MelonRealtime = melonRealtime,
-            MelonDaily = melonDaily
+            MelonDaily = melonDaily,
+            AppleMusicUsSongRealtime = amUsSongRt,
+            AppleMusicGlobalSongDaily = amGlobalSongDay,
+            AppleMusicUsAlbumRealtime = amUsAlbumRt,
+            AppleMusicGlobalAlbumDaily = amGlobalAlbumDay
         };
     }
 
@@ -429,8 +518,10 @@ public sealed class StreamingAndHddService : IDisposable
         bool wantMelon = !string.IsNullOrWhiteSpace(track) && (isKoreanTrack || !string.IsNullOrWhiteSpace(knownMelonSongId));
         var melonRtTask = wantMelon ? EnsureMelonRealtimeSafeAsync(ct) : Task.FromResult<MelonRealtimeChartsCache?>(null);
         var melonDayTask = wantMelon ? EnsureMelonDailySafeAsync(ct) : Task.FromResult<MelonDailyChartCache?>(null);
+        var amRtTask = EnsureAppleMusicUsRealtimeSafeAsync(ct);
+        var amGdTask = EnsureAppleMusicGlobalDailySafeAsync(ct);
 
-        await Task.WhenAll(kworbTask, hddTask, ukTask, knownDailyTask, melonRtTask, melonDayTask);
+        await Task.WhenAll(kworbTask, hddTask, ukTask, knownDailyTask, melonRtTask, melonDayTask, amRtTask, amGdTask);
 
         var spotify = kworbTask.Result;
         var hdd = hddTask.Result;
@@ -438,6 +529,8 @@ public sealed class StreamingAndHddService : IDisposable
         var spoDailyRun = knownDailyTask.Result;
         var melonRtCache = melonRtTask.Result;
         var melonDayCache = melonDayTask.Result;
+        var amRtCache = amRtTask.Result;
+        var amGdCache = amGdTask.Result;
 
         if (spoDailyRun == null
             && string.IsNullOrWhiteSpace(knownSpotifyTrackId)
@@ -461,8 +554,29 @@ public sealed class StreamingAndHddService : IDisposable
             melonDaily = MatchMelonChartRow(melonDayCache.Daily, artist, track, knownMelonSongId, "DAILY", melonDayCache.ChartDate, null);
         }
 
+        AppleMusicRealtimeRankMetrics? amUsSongRt = null;
+        AppleMusicRealtimeRankMetrics? amUsAlbumRt = null;
+        if (amRtCache != null)
+        {
+            if (!string.IsNullOrWhiteSpace(track))
+                amUsSongRt = MatchAppleMusicUsRealtime(amRtCache.Songs, artist, track, isAlbum: false, amRtCache.SongsUpdated);
+            if (!string.IsNullOrWhiteSpace(album))
+                amUsAlbumRt = MatchAppleMusicUsRealtime(amRtCache.Albums, artist, album, isAlbum: true, amRtCache.AlbumsUpdated, wikiTitle);
+        }
+
+        AppleMusicGlobalDailyMetrics? amGlobalSongDay = null;
+        AppleMusicGlobalDailyMetrics? amGlobalAlbumDay = null;
+        if (amGdCache != null)
+        {
+            if (!string.IsNullOrWhiteSpace(track))
+                amGlobalSongDay = MatchAppleMusicGlobalDaily(amGdCache.Songs, artist, track, isAlbum: false, amGdCache.SongsDate);
+            if (!string.IsNullOrWhiteSpace(album))
+                amGlobalAlbumDay = MatchAppleMusicGlobalDaily(amGdCache.Albums, artist, album, isAlbum: true, amGdCache.AlbumsDate, wikiTitle);
+        }
+
         if (spotify == null && hddW == null && hddY == null && ukRun == null && spoDailyRun == null
-            && melonRealtime == null && melonDaily == null)
+            && melonRealtime == null && melonDaily == null
+            && amUsSongRt == null && amGlobalSongDay == null && amUsAlbumRt == null && amGlobalAlbumDay == null)
             return null;
 
         return new LiveCommercialMetrics
@@ -475,7 +589,11 @@ public sealed class StreamingAndHddService : IDisposable
             UkSinglesRun = ukRun,
             SpotifyDailyRun = spoDailyRun,
             MelonRealtime = melonRealtime,
-            MelonDaily = melonDaily
+            MelonDaily = melonDaily,
+            AppleMusicUsSongRealtime = amUsSongRt,
+            AppleMusicGlobalSongDaily = amGlobalSongDay,
+            AppleMusicUsAlbumRealtime = amUsAlbumRt,
+            AppleMusicGlobalAlbumDaily = amGlobalAlbumDay
         };
     }
 
@@ -1973,11 +2091,573 @@ public sealed class StreamingAndHddService : IDisposable
         };
     }
 
+    // -------------------- Apple Music US Realtime & Global Daily (Kworb + Apple RSS v2) --------------------
+
+    private async Task<AppleMusicUsRealtimeCache?> EnsureAppleMusicUsRealtimeSafeAsync(CancellationToken ct)
+    {
+        var cur = _amUsRealtimeCache;
+        if (cur != null && DateTimeOffset.UtcNow - cur.FetchedAt < AppleMusicRealtimeTtl)
+            return cur;
+
+        await _amUsRealtimeLock.WaitAsync(ct);
+        try
+        {
+            cur = _amUsRealtimeCache;
+            if (cur != null && DateTimeOffset.UtcNow - cur.FetchedAt < AppleMusicRealtimeTtl)
+                return cur;
+
+            var kworbSongsTask = FetchStringOrNullAsync("https://kworb.net/charts/apple_s/us.html", ct);
+            var kworbAlbumsTask = FetchStringOrNullAsync("https://kworb.net/charts/apple_a/us.html", ct);
+            var rssSongsTask = FetchStringOrNullAsync("https://rss.marketingtools.apple.com/api/v2/us/music/most-played/100/songs.json", ct);
+            var rssAlbumsTask = FetchStringOrNullAsync("https://rss.marketingtools.apple.com/api/v2/us/music/most-played/100/albums.json", ct);
+            await Task.WhenAll(kworbSongsTask, kworbAlbumsTask, rssSongsTask, rssAlbumsTask);
+
+            var (kSongs, kSongsUpd) = ParseKworbAppleMusicUsHtml(kworbSongsTask.Result ?? string.Empty, isAlbum: false);
+            var (kAlbums, kAlbumsUpd) = ParseKworbAppleMusicUsHtml(kworbAlbumsTask.Result ?? string.Empty, isAlbum: true);
+            var (rSongs, rSongsUpd) = ParseAppleRssFeedJson(rssSongsTask.Result ?? string.Empty, isAlbum: false);
+            var (rAlbums, rAlbumsUpd) = ParseAppleRssFeedJson(rssAlbumsTask.Result ?? string.Empty, isAlbum: true);
+
+            var mergedSongs = MergeAppleRssUrlsIntoKworbUs(kSongs, rSongs);
+            var mergedAlbums = MergeAppleRssUrlsIntoKworbUs(kAlbums, rAlbums);
+            var songsUpd = !string.IsNullOrWhiteSpace(kSongsUpd) ? kSongsUpd : rSongsUpd;
+            var albumsUpd = !string.IsNullOrWhiteSpace(kAlbumsUpd) ? kAlbumsUpd : rAlbumsUpd;
+
+            if (mergedSongs.Count == 0 && mergedAlbums.Count == 0)
+                return cur;
+
+            var refreshed = new AppleMusicUsRealtimeCache(
+                mergedSongs.Count > 0 ? mergedSongs : (cur?.Songs ?? new List<AppleMusicUsChartRow>()),
+                mergedAlbums.Count > 0 ? mergedAlbums : (cur?.Albums ?? new List<AppleMusicUsChartRow>()),
+                mergedSongs.Count > 0 ? songsUpd : cur?.SongsUpdated,
+                mergedAlbums.Count > 0 ? albumsUpd : cur?.AlbumsUpdated,
+                DateTimeOffset.UtcNow);
+            _amUsRealtimeCache = refreshed;
+            SaveDiskCacheSafe();
+            return refreshed;
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
+        catch (Exception ex)
+        {
+            AppLogger.Warn("StreamingHdd", $"Apple Music US realtime fetch failed: {ex.Message}");
+            return cur;
+        }
+        finally
+        {
+            _amUsRealtimeLock.Release();
+        }
+    }
+
+    private async Task<AppleMusicGlobalDailyCache?> EnsureAppleMusicGlobalDailySafeAsync(CancellationToken ct)
+    {
+        var cur = _amGlobalDailyCache;
+        if (cur != null && DateTimeOffset.UtcNow - cur.FetchedAt < AppleMusicDailyTtl)
+            return cur;
+
+        await _amGlobalDailyLock.WaitAsync(ct);
+        try
+        {
+            cur = _amGlobalDailyCache;
+            if (cur != null && DateTimeOffset.UtcNow - cur.FetchedAt < AppleMusicDailyTtl)
+                return cur;
+
+            var songsTask = FetchStringOrNullAsync("https://kworb.net/apple_songs/index.html", ct);
+            var albumsTask = FetchStringOrNullAsync("https://kworb.net/apple_albums/index.html", ct);
+            await Task.WhenAll(songsTask, albumsTask);
+
+            var (songs, songsDate) = ParseKworbAppleMusicGlobalDailyHtml(songsTask.Result ?? string.Empty, isAlbum: false);
+            var (albums, albumsDate) = ParseKworbAppleMusicGlobalDailyHtml(albumsTask.Result ?? string.Empty, isAlbum: true);
+
+            if (songs.Count == 0 && albums.Count == 0)
+                return cur;
+
+            var refreshed = new AppleMusicGlobalDailyCache(
+                songs.Count > 0 ? songs : (cur?.Songs ?? new List<AppleMusicGlobalDailyRow>()),
+                albums.Count > 0 ? albums : (cur?.Albums ?? new List<AppleMusicGlobalDailyRow>()),
+                songs.Count > 0 ? songsDate : cur?.SongsDate,
+                albums.Count > 0 ? albumsDate : cur?.AlbumsDate,
+                DateTimeOffset.UtcNow);
+            _amGlobalDailyCache = refreshed;
+            SaveDiskCacheSafe();
+            return refreshed;
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
+        catch (Exception ex)
+        {
+            AppLogger.Warn("StreamingHdd", $"Apple Music Global daily fetch failed: {ex.Message}");
+            return cur;
+        }
+        finally
+        {
+            _amGlobalDailyLock.Release();
+        }
+    }
+
+    private static string[] ExpandAppleMusicArtistKeys(string rawArtist)
+    {
+        var keys = new HashSet<string>(StringComparer.Ordinal);
+        if (string.IsNullOrWhiteSpace(rawArtist)) return Array.Empty<string>();
+
+        void AddKey(string candidate)
+        {
+            var n = MetadataCleaner.NormalizeForMatch(OfflineRankingsService.FoldFullWidth(candidate));
+            if (!string.IsNullOrEmpty(n))
+            {
+                keys.Add(n);
+                var c = n.Replace(" ", "");
+                if (!string.IsNullOrEmpty(c)) keys.Add(c);
+            }
+        }
+
+        AddKey(rawArtist);
+        var primary = MetadataCleaner.ExtractPrimaryArtist(rawArtist);
+        if (!string.IsNullOrWhiteSpace(primary))
+            AddKey(primary);
+
+        foreach (var part in Regex.Split(rawArtist, @"\s*(?:,|&|\bfeat\.?|\bft\.?|\bfeaturing|\band\b|\bx\b)\s*", RegexOptions.IgnoreCase))
+        {
+            if (!string.IsNullOrWhiteSpace(part))
+                AddKey(part.Trim());
+        }
+
+        return keys.ToArray();
+    }
+
+    private static (string NormRaw, string NormClean, string CompactClean) BuildAppleMusicTitleKeys(string rawTitle, bool isAlbum)
+    {
+        var folded = OfflineRankingsService.FoldFullWidth(rawTitle).Trim();
+        var cleaned = isAlbum
+            ? MetadataCleaner.CleanAlbumTitle(folded)
+            : MetadataCleaner.CleanTrackTitle(folded);
+        var normRaw = MetadataCleaner.NormalizeForMatch(folded);
+        var normClean = MetadataCleaner.NormalizeForMatch(string.IsNullOrWhiteSpace(cleaned) ? folded : cleaned);
+        var compactClean = normClean.Replace(" ", "");
+        return (normRaw, normClean, compactClean);
+    }
+
+    private static (string ChangeType, int? Change) ParseKworbDelta(string rawDelta)
+    {
+        var d = (rawDelta ?? string.Empty).Trim();
+        if (string.Equals(d, "NEW", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(d, "RE", StringComparison.OrdinalIgnoreCase))
+        {
+            return ("new", null);
+        }
+        if (d.StartsWith("+", StringComparison.Ordinal) && int.TryParse(d.Substring(1), out var upVal) && upVal > 0)
+            return ("up", upVal);
+        if (d.StartsWith("-", StringComparison.Ordinal) && int.TryParse(d.Substring(1), out var dnVal) && dnVal > 0)
+            return ("down", -dnVal);
+        return ("static", 0);
+    }
+
+    public static (List<AppleMusicUsChartRow> Rows, string? UpdatedLabel) ParseKworbAppleMusicUsHtml(string html, bool isAlbum)
+    {
+        var rows = new List<AppleMusicUsChartRow>();
+        if (string.IsNullOrWhiteSpace(html)) return (rows, null);
+
+        string? updatedLabel = null;
+        var ptMatch = Regex.Match(html, @"<span\s+class=""pagetitle""[^>]*>([\s\S]*?)</span>", RegexOptions.IgnoreCase);
+        if (ptMatch.Success)
+        {
+            var pt = CleanMelonText(ptMatch.Groups[1].Value);
+            var um = Regex.Match(pt, @"\|\s*([^|]+?)\s*\|");
+            if (um.Success)
+                updatedLabel = um.Groups[1].Value.Trim();
+        }
+
+        var tbMatch = Regex.Match(html, @"<tbody[^>]*>([\s\S]*?)</tbody>", RegexOptions.IgnoreCase);
+        var scope = tbMatch.Success ? tbMatch.Groups[1].Value : html;
+        var trMatches = Regex.Matches(scope, @"<tr\b[^>]*>([\s\S]*?)</tr>", RegexOptions.IgnoreCase);
+
+        foreach (Match tr in trMatches)
+        {
+            var tds = Regex.Matches(tr.Groups[1].Value, @"<td\b[^>]*>([\s\S]*?)</td>", RegexOptions.IgnoreCase);
+            if (tds.Count < 3) continue;
+
+            var posStr = CleanMelonText(tds[0].Groups[1].Value);
+            if (!int.TryParse(posStr, out var rank) || rank < 1 || rank > 200) continue;
+
+            var (changeType, change) = ParseKworbDelta(CleanMelonText(tds[1].Groups[1].Value));
+            var artistTitle = CleanMelonText(tds[2].Groups[1].Value);
+            var sep = artistTitle.IndexOf(" - ", StringComparison.Ordinal);
+            if (sep <= 0 || sep + 3 >= artistTitle.Length) continue;
+
+            var artist = artistTitle.Substring(0, sep).Trim();
+            var title = artistTitle.Substring(sep + 3).Trim();
+            if (string.IsNullOrWhiteSpace(artist) || string.IsNullOrWhiteSpace(title)) continue;
+
+            var artistKeys = ExpandAppleMusicArtistKeys(artist);
+            var (normRaw, normClean, compactClean) = BuildAppleMusicTitleKeys(title, isAlbum);
+            bool isReRec = MetadataCleaner.IsReRecording(title);
+
+            rows.Add(new AppleMusicUsChartRow(rank, artist, title, changeType, change, null, "kworb",
+                artistKeys, normRaw, normClean, compactClean, isReRec));
+        }
+
+        return (rows, updatedLabel);
+    }
+
+    public static (List<AppleMusicUsChartRow> Rows, string? UpdatedLabel) ParseAppleRssFeedJson(string json, bool isAlbum)
+    {
+        var rows = new List<AppleMusicUsChartRow>();
+        if (string.IsNullOrWhiteSpace(json)) return (rows, null);
+
+        try
+        {
+            using var doc = JsonDocument.Parse(json);
+            if (!doc.RootElement.TryGetProperty("feed", out var feed))
+                return (rows, null);
+
+            string? updatedLabel = null;
+            if (feed.TryGetProperty("updated", out var updEl))
+            {
+                var rawUpd = updEl.GetString();
+                if (!string.IsNullOrWhiteSpace(rawUpd)
+                    && DateTimeOffset.TryParse(rawUpd, CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal, out var dto))
+                {
+                    updatedLabel = dto.ToUniversalTime().ToString("yyyy-MM-dd HH:mm 'UTC'", CultureInfo.InvariantCulture);
+                }
+                else if (!string.IsNullOrWhiteSpace(rawUpd))
+                {
+                    updatedLabel = rawUpd.Trim();
+                }
+            }
+
+            if (!feed.TryGetProperty("results", out var results) || results.ValueKind != JsonValueKind.Array)
+                return (rows, updatedLabel);
+
+            int rank = 0;
+            foreach (var item in results.EnumerateArray())
+            {
+                rank++;
+                if (rank > 200) break;
+                var artist = item.TryGetProperty("artistName", out var aEl) ? (aEl.GetString() ?? string.Empty).Trim() : string.Empty;
+                var title = item.TryGetProperty("name", out var tEl) ? (tEl.GetString() ?? string.Empty).Trim() : string.Empty;
+                var url = item.TryGetProperty("url", out var uEl) ? uEl.GetString() : null;
+                if (string.IsNullOrWhiteSpace(artist) || string.IsNullOrWhiteSpace(title)) continue;
+
+                var artistKeys = ExpandAppleMusicArtistKeys(artist);
+                var (normRaw, normClean, compactClean) = BuildAppleMusicTitleKeys(title, isAlbum);
+                bool isReRec = MetadataCleaner.IsReRecording(title);
+
+                rows.Add(new AppleMusicUsChartRow(rank, artist, title, "static", null,
+                    string.IsNullOrWhiteSpace(url) ? null : url.Trim(),
+                    "apple_rss", artistKeys, normRaw, normClean, compactClean, isReRec));
+            }
+
+            return (rows, updatedLabel);
+        }
+        catch (Exception ex)
+        {
+            AppLogger.Warn("StreamingHdd", $"Apple RSS feed parse failed: {ex.Message}");
+            return (rows, null);
+        }
+    }
+
+    public static List<AppleMusicUsChartRow> MergeAppleRssUrlsIntoKworbUs(
+        List<AppleMusicUsChartRow> kworbRows,
+        List<AppleMusicUsChartRow> rssRows)
+    {
+        if (kworbRows.Count == 0) return rssRows;
+        if (rssRows.Count == 0) return kworbRows;
+
+        var merged = new List<AppleMusicUsChartRow>(kworbRows.Count);
+        foreach (var k in kworbRows)
+        {
+            if (!string.IsNullOrWhiteSpace(k.AppleMusicUrl))
+            {
+                merged.Add(k);
+                continue;
+            }
+            var artistSet = new HashSet<string>(k.NormArtistKeys, StringComparer.Ordinal);
+            var hit = rssRows.FirstOrDefault(r =>
+                !string.IsNullOrWhiteSpace(r.AppleMusicUrl)
+                && r.IsReRecording == k.IsReRecording
+                && r.NormArtistKeys.Any(a => artistSet.Contains(a))
+                && ((k.NormTitleClean.Length > 0 && r.NormTitleClean == k.NormTitleClean)
+                    || (k.CompactTitleClean.Length > 0 && r.CompactTitleClean == k.CompactTitleClean)));
+
+            merged.Add(hit != null ? k with { AppleMusicUrl = hit.AppleMusicUrl } : k);
+        }
+        return merged;
+    }
+
+    public static (List<AppleMusicGlobalDailyRow> Rows, string? ChartDate) ParseKworbAppleMusicGlobalDailyHtml(string html, bool isAlbum)
+    {
+        var rows = new List<AppleMusicGlobalDailyRow>();
+        if (string.IsNullOrWhiteSpace(html)) return (rows, null);
+
+        string? chartDate = null;
+        var ptMatch = Regex.Match(html, @"<span\s+class=""pagetitle""[^>]*>([\s\S]*?)</span>", RegexOptions.IgnoreCase);
+        if (ptMatch.Success)
+        {
+            var pt = CleanMelonText(ptMatch.Groups[1].Value);
+            var dm = Regex.Match(pt, @"(\d{4})/(\d{2})/(\d{2})");
+            if (dm.Success)
+                chartDate = $"{dm.Groups[1].Value}-{dm.Groups[2].Value}-{dm.Groups[3].Value}";
+        }
+
+        int usColIdx = 9;
+        var thMatches = Regex.Matches(html, @"<th\b[^>]*>([\s\S]*?)</th>", RegexOptions.IgnoreCase);
+        for (int i = 0; i < thMatches.Count; i++)
+        {
+            var h = CleanMelonText(thMatches[i].Groups[1].Value);
+            if (string.Equals(h, "US", StringComparison.OrdinalIgnoreCase))
+            {
+                usColIdx = i;
+                break;
+            }
+        }
+
+        var tbMatch = Regex.Match(html, @"<tbody[^>]*>([\s\S]*?)</tbody>", RegexOptions.IgnoreCase);
+        var scope = tbMatch.Success ? tbMatch.Groups[1].Value : html;
+        var trMatches = Regex.Matches(scope, @"<tr\b[^>]*>([\s\S]*?)</tr>", RegexOptions.IgnoreCase);
+
+        foreach (Match tr in trMatches)
+        {
+            var tds = Regex.Matches(tr.Groups[1].Value, @"<td\b[^>]*>([\s\S]*?)</td>", RegexOptions.IgnoreCase);
+            if (tds.Count < 5) continue;
+
+            var posStr = CleanMelonText(tds[0].Groups[1].Value);
+            if (!int.TryParse(posStr, out var rank) || rank < 1 || rank > 200) continue;
+
+            var (changeType, change) = ParseKworbDelta(CleanMelonText(tds[1].Groups[1].Value));
+            var artistTitle = CleanMelonText(tds[2].Groups[1].Value);
+            var sep = artistTitle.IndexOf(" - ", StringComparison.Ordinal);
+            if (sep <= 0 || sep + 3 >= artistTitle.Length) continue;
+
+            var artist = artistTitle.Substring(0, sep).Trim();
+            var title = artistTitle.Substring(sep + 3).Trim();
+            if (string.IsNullOrWhiteSpace(artist) || string.IsNullOrWhiteSpace(title)) continue;
+
+            int.TryParse(CleanMelonText(tds[3].Groups[1].Value), out var days);
+            int.TryParse(CleanMelonText(tds[4].Groups[1].Value), out var peak);
+            if (peak <= 0) peak = rank;
+
+            int? daysAtPeak = null;
+            if (tds.Count > 5)
+            {
+                var xStr = CleanMelonText(tds[5].Groups[1].Value);
+                var xm = Regex.Match(xStr, @"x\s*(\d+)", RegexOptions.IgnoreCase);
+                if (xm.Success && int.TryParse(xm.Groups[1].Value, out var xVal) && xVal > 0)
+                    daysAtPeak = xVal;
+            }
+
+            int? usRank = null;
+            if (tds.Count > usColIdx)
+            {
+                var usStr = CleanMelonText(tds[usColIdx].Groups[1].Value);
+                if (int.TryParse(usStr, out var ur) && ur >= 1 && ur <= 200)
+                    usRank = ur;
+            }
+
+            var artistKeys = ExpandAppleMusicArtistKeys(artist);
+            var (normRaw, normClean, compactClean) = BuildAppleMusicTitleKeys(title, isAlbum);
+            bool isReRec = MetadataCleaner.IsReRecording(title);
+
+            rows.Add(new AppleMusicGlobalDailyRow(rank, artist, title, changeType, change, usRank, days, peak, daysAtPeak,
+                artistKeys, normRaw, normClean, compactClean, isReRec));
+        }
+
+        return (rows, chartDate);
+    }
+
+    private static (HashSet<string> ArtistKeys, HashSet<string> PrimaryKeys, List<(string NormRaw, string NormClean, string CompactClean)> TitleKeys, bool WantReRec)
+        BuildAppleMusicQueryKeys(string artist, string title, bool isAlbum, string? altTitle)
+    {
+        var globalArtist = OfflineRankingsService.ResolvePreferredGlobalArtistName(artist);
+        var artistKeys = new HashSet<string>(StringComparer.Ordinal);
+        var primaryKeys = new HashSet<string>(StringComparer.Ordinal);
+
+        void AddArtist(string name)
+        {
+            if (string.IsNullOrWhiteSpace(name)) return;
+            foreach (var k in ExpandAppleMusicArtistKeys(name)) artistKeys.Add(k);
+            var primNorm = MetadataCleaner.NormalizeForMatch(MetadataCleaner.ExtractPrimaryArtist(name));
+            if (!string.IsNullOrEmpty(primNorm))
+            {
+                primaryKeys.Add(primNorm);
+                primaryKeys.Add(primNorm.Replace(" ", ""));
+            }
+        }
+
+        AddArtist(artist);
+        AddArtist(globalArtist);
+        foreach (var alias in OfflineRankingsService.GetGlobalArtistAliasFallbacks(artist))
+            AddArtist(alias);
+
+        var titleKeys = new List<(string NormRaw, string NormClean, string CompactClean)>();
+        titleKeys.Add(BuildAppleMusicTitleKeys(title, isAlbum));
+        if (!string.IsNullOrWhiteSpace(altTitle))
+        {
+            var altClean = MetadataCleaner.StripWikipediaDisambiguation(altTitle);
+            if (!string.IsNullOrWhiteSpace(altClean))
+                titleKeys.Add(BuildAppleMusicTitleKeys(altClean, isAlbum));
+        }
+
+        bool wantReRec = MetadataCleaner.IsReRecording(title)
+            || (!string.IsNullOrWhiteSpace(altTitle) && MetadataCleaner.IsReRecording(altTitle));
+
+        return (artistKeys, primaryKeys, titleKeys, wantReRec);
+    }
+
+    private static bool MatchAppleMusicTitle(
+        string rowNormRaw,
+        string rowNormClean,
+        string rowCompactClean,
+        string[] rowArtistKeys,
+        HashSet<string> queryPrimaryKeys,
+        List<(string NormRaw, string NormClean, string CompactClean)> queryTitleKeys,
+        out bool exact)
+    {
+        exact = false;
+        foreach (var q in queryTitleKeys)
+        {
+            if (string.IsNullOrEmpty(q.NormRaw) && string.IsNullOrEmpty(q.NormClean)) continue;
+
+            if (!string.IsNullOrEmpty(q.CompactClean) && q.CompactClean.Length <= 2)
+            {
+                if ((rowNormRaw == q.NormRaw || rowNormClean == q.NormClean)
+                    && rowArtistKeys.Any(k => queryPrimaryKeys.Contains(k)))
+                {
+                    exact = true;
+                    return true;
+                }
+                continue;
+            }
+
+            if ((!string.IsNullOrEmpty(q.NormRaw) && rowNormRaw == q.NormRaw)
+                || (!string.IsNullOrEmpty(q.NormClean) && rowNormClean == q.NormClean)
+                || (!string.IsNullOrEmpty(q.CompactClean) && rowCompactClean == q.CompactClean))
+            {
+                exact = true;
+                return true;
+            }
+        }
+
+        foreach (var q in queryTitleKeys)
+        {
+            if (q.CompactClean.Length >= 6 && rowCompactClean.Length >= 6)
+            {
+                if (rowCompactClean.StartsWith(q.CompactClean, StringComparison.Ordinal)
+                    || q.CompactClean.StartsWith(rowCompactClean, StringComparison.Ordinal))
+                {
+                    return true;
+                }
+            }
+        }
+
+        return false;
+    }
+
+    public static AppleMusicRealtimeRankMetrics? MatchAppleMusicUsRealtime(
+        List<AppleMusicUsChartRow> rows,
+        string artist,
+        string title,
+        bool isAlbum,
+        string? updatedLabel,
+        string? altTitle = null)
+    {
+        if (rows == null || rows.Count == 0 || string.IsNullOrWhiteSpace(artist) || string.IsNullOrWhiteSpace(title))
+            return null;
+
+        var (artistKeys, primaryKeys, titleKeys, wantReRec) = BuildAppleMusicQueryKeys(artist, title, isAlbum, altTitle);
+        if (artistKeys.Count == 0) return null;
+
+        AppleMusicUsChartRow? exactBest = null;
+        AppleMusicUsChartRow? prefixBest = null;
+
+        foreach (var r in rows)
+        {
+            if (r.IsReRecording != wantReRec) continue;
+            if (!r.NormArtistKeys.Any(k => artistKeys.Contains(k))) continue;
+            if (!MatchAppleMusicTitle(r.NormTitleRaw, r.NormTitleClean, r.CompactTitleClean, r.NormArtistKeys, primaryKeys, titleKeys, out var isExact))
+                continue;
+
+            if (isExact)
+            {
+                if (exactBest == null || r.Rank < exactBest.Rank) exactBest = r;
+            }
+            else if (prefixBest == null || r.Rank < prefixBest.Rank)
+            {
+                prefixBest = r;
+            }
+        }
+
+        var hit = exactBest ?? prefixBest;
+        if (hit == null) return null;
+
+        return new AppleMusicRealtimeRankMetrics
+        {
+            Rank = hit.Rank,
+            ChangeType = hit.ChangeType,
+            Change = hit.Change,
+            UpdatedLabel = updatedLabel,
+            AppleMusicUrl = hit.AppleMusicUrl,
+            MatchedTitle = hit.Title,
+            MatchedArtist = hit.Artist,
+            Source = hit.Source
+        };
+    }
+
+    public static AppleMusicGlobalDailyMetrics? MatchAppleMusicGlobalDaily(
+        List<AppleMusicGlobalDailyRow> rows,
+        string artist,
+        string title,
+        bool isAlbum,
+        string? chartDate,
+        string? altTitle = null)
+    {
+        if (rows == null || rows.Count == 0 || string.IsNullOrWhiteSpace(artist) || string.IsNullOrWhiteSpace(title))
+            return null;
+
+        var (artistKeys, primaryKeys, titleKeys, wantReRec) = BuildAppleMusicQueryKeys(artist, title, isAlbum, altTitle);
+        if (artistKeys.Count == 0) return null;
+
+        AppleMusicGlobalDailyRow? exactBest = null;
+        AppleMusicGlobalDailyRow? prefixBest = null;
+
+        foreach (var r in rows)
+        {
+            if (r.IsReRecording != wantReRec) continue;
+            if (!r.NormArtistKeys.Any(k => artistKeys.Contains(k))) continue;
+            if (!MatchAppleMusicTitle(r.NormTitleRaw, r.NormTitleClean, r.CompactTitleClean, r.NormArtistKeys, primaryKeys, titleKeys, out var isExact))
+                continue;
+
+            if (isExact)
+            {
+                if (exactBest == null || r.Rank < exactBest.Rank) exactBest = r;
+            }
+            else if (prefixBest == null || r.Rank < prefixBest.Rank)
+            {
+                prefixBest = r;
+            }
+        }
+
+        var hit = exactBest ?? prefixBest;
+        if (hit == null) return null;
+
+        return new AppleMusicGlobalDailyMetrics
+        {
+            Rank = hit.Rank,
+            ChangeType = hit.ChangeType,
+            Change = hit.Change,
+            UsRank = hit.UsRank,
+            Days = hit.Days,
+            Peak = hit.Peak,
+            DaysAtPeak = hit.DaysAtPeak,
+            ChartDate = chartDate,
+            MatchedTitle = hit.Title,
+            MatchedArtist = hit.Artist
+        };
+    }
+
     public void Dispose()
     {
         _http.Dispose();
         _hddLock.Dispose();
         _melonRealtimeLock.Dispose();
         _melonDailyLock.Dispose();
+        _amUsRealtimeLock.Dispose();
+        _amGlobalDailyLock.Dispose();
     }
 }

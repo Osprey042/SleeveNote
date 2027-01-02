@@ -1243,5 +1243,123 @@ Test("AppSettings.NormalizeSectionOrder and DatabaseService persist custom secti
     }
 });
 
+// 38. Melon official weekly history (2008-2026), monthly fallback (pre-2008), year-end & hygiene
+Test("Offline melon_charts.json supports weekly Top 100 runs, YYYY-MM-DD dates, pre-2008 monthly fallback and hygiene", () =>
+{
+    var melonPath = Path.Combine(AppContext.BaseDirectory, "Data", "melon_charts.json");
+    Assert(File.Exists(melonPath), $"Missing melon_charts.json at {melonPath}");
+    var jsonOpts = new System.Text.Json.JsonSerializerOptions { PropertyNameCaseInsensitive = true };
+    var records = System.Text.Json.JsonSerializer.Deserialize<List<MelonOfflineRecord>>(File.ReadAllText(melonPath), jsonOpts);
+    Assert(records != null && records.Count >= 10000, $"Unexpected melon_charts.json count: {records?.Count}");
+
+    int weeklyCount = 0;
+    int monthlyCount = 0;
+    foreach (var rec in records!)
+    {
+        Assert(!string.IsNullOrWhiteSpace(rec.Artist) && !string.IsNullOrWhiteSpace(rec.Track),
+            "Melon record has empty artist or track");
+        Assert(!rec.Artist.Contains('<') && !rec.Artist.Contains('>') && !rec.Track.Contains('<') && !rec.Track.Contains('>'),
+            $"HTML residue in Melon record: {rec.Artist} - {rec.Track}");
+        if (rec.Granularity == "w")
+        {
+            weeklyCount++;
+            Assert(rec.TotalWeeks >= 1 && System.Text.RegularExpressions.Regex.IsMatch(rec.DebutMonth, @"^\d{4}-\d{2}-\d{2}$"),
+                $"Invalid weekly record date/weeks: {rec.Artist} - {rec.Track} ({rec.DebutMonth}, w={rec.TotalWeeks})");
+            Assert(rec.Points == null || rec.Points.Count <= 192,
+                $"Weekly trajectory exceeded 96 points: {rec.Artist} - {rec.Track} ({rec.Points?.Count / 2})");
+        }
+        else if (rec.Granularity == "m")
+        {
+            monthlyCount++;
+            Assert(rec.TotalMonths >= 1 && System.Text.RegularExpressions.Regex.IsMatch(rec.DebutMonth, @"^\d{4}-\d{2}$"),
+                $"Invalid monthly fallback record date/months: {rec.Artist} - {rec.Track} ({rec.DebutMonth}, m={rec.TotalMonths})");
+        }
+    }
+    Assert(weeklyCount >= 8000 && monthlyCount >= 1500,
+        $"Unexpected Melon granularity split: weekly={weeklyCount}, monthlyFallback={monthlyCount}");
+
+    var ditto = offline.FindTrackChartAccolades("NewJeans", "Ditto");
+    Assert(ditto != null && ditto.MelonWeeklyRun != null, "Expected MelonWeeklyRun for NewJeans - Ditto");
+    Assert(ditto!.MelonWeeklyRun!.Peak == 1 && ditto.MelonWeeklyRun.WeeksAtNo1 >= 10 && ditto.MelonWeeklyRun.TotalWeeks >= 50,
+        $"Unexpected Ditto weekly metrics: p={ditto.MelonWeeklyRun.Peak} n1={ditto.MelonWeeklyRun.WeeksAtNo1} w={ditto.MelonWeeklyRun.TotalWeeks}");
+    Assert(System.Text.RegularExpressions.Regex.IsMatch(ditto.MelonWeeklyRun.DebutDate, @"^\d{4}-\d{2}-\d{2}$")
+        && ditto.MelonWeeklyRun.Points.Count >= 2 && ditto.MelonWeeklyRun.Points.Count <= 96
+        && ditto.MelonWeeklyRun.Points.All(pt => System.Text.RegularExpressions.Regex.IsMatch(pt.Date, @"^\d{4}-\d{2}-\d{2}$")),
+        "Ditto weekly points must use YYYY-MM-DD format and <= 96 points");
+    Assert(ditto.MelonYearEndRanks.Any(y => y.Year == 2023 && y.Rank == 1),
+        "Ditto should retain Melon 2023 Year-End #1");
+
+    var supernova = offline.FindTrackChartAccolades("aespa", "Supernova");
+    Assert(supernova != null && supernova.MelonWeeklyRun != null && supernova.MelonWeeklyRun.Peak == 1 && supernova.MelonWeeklyRun.TotalWeeks >= 50,
+        $"Unexpected Supernova weekly run: p={supernova?.MelonWeeklyRun?.Peak} w={supernova?.MelonWeeklyRun?.TotalWeeks}");
+
+    var lies = offline.FindTrackChartAccolades("BIGBANG", "거짓말");
+    Assert(lies != null && lies.MelonWeeklyRun == null && lies.MelonMonthlyRun != null && lies.MelonMonthlyRun.Peak == 1
+        && System.Text.RegularExpressions.Regex.IsMatch(lies.MelonMonthlyRun.DebutMonth, @"^\d{4}-\d{2}$"),
+        $"Expected pre-2008 BIGBANG Lies to fall back to monthly #1 run, got w={lies?.MelonWeeklyRun?.Peak} m={lies?.MelonMonthlyRun?.Peak} ({lies?.MelonMonthlyRun?.DebutMonth})");
+});
+
+// 39. Apple Music US realtime (Kworb + RSS v2) & Global daily (with US column) parsing & matching
+Test("StreamingAndHddService parses Apple Music US realtime & Global daily charts with re-recording isolation", () =>
+{
+    var sampleUsSongsHtml = """
+        <span class="pagetitle">United States Apple Music Top Songs | 09:32 EST | <a href="#">All charts</a></span>
+        <table><thead><tr><th>Pos</th><th>P+</th><th>Artist - Title</th></tr></thead><tbody>
+          <tr><td>1</td><td>=</td><td>Ella Langley - Choosin' Texas</td></tr>
+          <tr><td>2</td><td>+3</td><td>BTS - Self-Title Test</td></tr>
+          <tr><td>3</td><td>-1</td><td>Taylor Swift - Style (Taylor's Version)</td></tr>
+          <tr><td>4</td><td>NEW</td><td>Taylor Swift - Style</td></tr>
+        </tbody></table>
+        """;
+    var (kSongs, kSongsUpd) = StreamingAndHddService.ParseKworbAppleMusicUsHtml(sampleUsSongsHtml, isAlbum: false);
+    Assert(kSongs.Count == 4 && kSongsUpd == "09:32 EST", $"Unexpected Kworb AM US parse: count={kSongs.Count} upd='{kSongsUpd}'");
+    Assert(kSongs[1].Rank == 2 && kSongs[1].ChangeType == "up" && kSongs[1].Change == 3 && kSongs[1].Title == "Self-Title Test",
+        "Kworb AM US row 2 mismatch (delta / hyphen in title)");
+    Assert(kSongs[2].ChangeType == "down" && kSongs[2].Change == -1 && kSongs[2].IsReRecording,
+        "Kworb AM US row 3 should mark Taylor's Version as re-recording");
+    Assert(kSongs[3].ChangeType == "new" && kSongs[3].Change == null && !kSongs[3].IsReRecording,
+        "Kworb AM US row 4 should be NEW original");
+
+    var sampleRssJson = """
+        {"feed":{"updated":"Sat, 2 Jan 2027 14:38:41 +0000","results":[
+          {"artistName":"Ella Langley","name":"Choosin' Texas","url":"https://music.apple.com/us/album/choosin-texas/1844932149?i=1844932150"}
+        ]}}
+        """;
+    var (rssSongs, rssUpd) = StreamingAndHddService.ParseAppleRssFeedJson(sampleRssJson, isAlbum: false);
+    Assert(rssSongs.Count == 1 && rssUpd == "2027-01-02 14:38 UTC", $"Unexpected Apple RSS parse: count={rssSongs.Count} upd='{rssUpd}'");
+
+    var mergedSongs = StreamingAndHddService.MergeAppleRssUrlsIntoKworbUs(kSongs, rssSongs);
+    Assert(mergedSongs[0].AppleMusicUrl == "https://music.apple.com/us/album/choosin-texas/1844932149?i=1844932150",
+        "Expected Kworb #1 enriched with Apple RSS URL");
+    var fallbackOnly = StreamingAndHddService.MergeAppleRssUrlsIntoKworbUs(new List<StreamingAndHddService.AppleMusicUsChartRow>(), rssSongs);
+    Assert(fallbackOnly.Count == 1 && fallbackOnly[0].Source == "apple_rss", "Expected Apple RSS fallback when Kworb empty");
+
+    var mOrig = StreamingAndHddService.MatchAppleMusicUsRealtime(mergedSongs, "Taylor Swift", "Style", isAlbum: false, kSongsUpd);
+    var mTv = StreamingAndHddService.MatchAppleMusicUsRealtime(mergedSongs, "Taylor Swift", "Style (Taylor's Version)", isAlbum: false, kSongsUpd);
+    Assert(mOrig != null && mOrig.Rank == 4, $"Original Style should match #4, got #{mOrig?.Rank}");
+    Assert(mTv != null && mTv.Rank == 3, $"Style (Taylor's Version) should match #3, got #{mTv?.Rank}");
+
+    var mBtsCn = StreamingAndHddService.MatchAppleMusicUsRealtime(mergedSongs, "防弹少年团", "Self-Title Test", isAlbum: false, kSongsUpd);
+    Assert(mBtsCn != null && mBtsCn.Rank == 2, $"Localized BTS alias should match #2, got #{mBtsCn?.Rank}");
+
+    var sampleGlobalHtml = """
+        <span class="pagetitle">Worldwide Apple Music Album Chart - 2027/01/01 | <a href="#">View full table</a></span>
+        <table><thead><tr><th>Pos</th><th>P+</th><th>Artist and Title</th><th>Days</th><th>Pk</th><th>(x?)</th><th>Pts</th><th>Pts+</th><th>TPts</th><th>US</th><th>UK</th></tr></thead><tbody>
+          <tr><td>1</td><td>=</td><td>Olivia Rodrigo - you seem pretty sad</td><td>260</td><td>1</td><td>(x77)</td><td>18543</td><td>-796</td><td>4.776</td><td>6</td><td>1</td></tr>
+          <tr><td>2</td><td>+1</td><td>Lil Baby - FRESH (Deluxe)</td><td>29</td><td>1</td><td>(x20)</td><td>17531</td><td>-700</td><td>0.605</td><td></td><td>11</td></tr>
+        </tbody></table>
+        """;
+    var (gAlbums, gDate) = StreamingAndHddService.ParseKworbAppleMusicGlobalDailyHtml(sampleGlobalHtml, isAlbum: true);
+    Assert(gAlbums.Count == 2 && gDate == "2027-01-01", $"Unexpected AM Global parse: count={gAlbums.Count} date='{gDate}'");
+    Assert(gAlbums[0].Days == 260 && gAlbums[0].Peak == 1 && gAlbums[0].DaysAtPeak == 77 && gAlbums[0].UsRank == 6,
+        "AM Global row 1 columns mismatch");
+    Assert(gAlbums[1].UsRank == null && gAlbums[1].ChangeType == "up" && gAlbums[1].Change == 1,
+        "AM Global row 2 empty US / delta mismatch");
+
+    var mAlb = StreamingAndHddService.MatchAppleMusicGlobalDaily(gAlbums, "Lil Baby", "FRESH", isAlbum: true, gDate);
+    Assert(mAlb != null && mAlb.Rank == 2 && mAlb.DaysAtPeak == 20 && mAlb.UsRank == null,
+        $"Expected Deluxe album match on #2, got #{mAlb?.Rank}");
+});
+
 Console.WriteLine($"SmokeTests summary: {passed} passed, {failed} failed.");
 return failed == 0 ? 0 : 1;

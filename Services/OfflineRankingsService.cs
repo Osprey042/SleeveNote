@@ -3420,11 +3420,12 @@ public sealed class OfflineRankingsService
         var ifpi = FindIfpiSingle(artist, track);
 
         var (isKorean, isJapanese) = DetectTrackEastAsianLanguage(artist, album, track, genre);
-        MelonMonthlyChartRun? melonRun = null;
+        MelonWeeklyChartRun? melonWeeklyRun = null;
+        MelonMonthlyChartRun? melonMonthlyRun = null;
         List<BbYearEndRankItem>? melonYe = null;
         if (isKorean)
         {
-            (melonRun, melonYe) = FindMelonTrackCharts(artist, track);
+            (melonWeeklyRun, melonMonthlyRun, melonYe) = FindMelonTrackCharts(artist, track);
         }
 
         Bb200ChartRun? bbjRun = null;
@@ -3440,7 +3441,7 @@ public sealed class OfflineRankingsService
         var oriconSingle = FindOriconSingle(artist, track);
 
         if (h100Run == null && spoDaily == null && h100 == null && ifpi == null
-            && melonRun == null && (melonYe == null || melonYe.Count == 0)
+            && melonWeeklyRun == null && melonMonthlyRun == null && (melonYe == null || melonYe.Count == 0)
             && bbjRun == null && (bbjYe == null || bbjYe.Count == 0)
             && oriconSingle == null
             && krSingle == null && jpSingle == null)
@@ -3452,7 +3453,8 @@ public sealed class OfflineRankingsService
             SpotifyDaily = spoDaily,
             Hot100YearEndRanks = h100?.Ranks?.OrderBy(x => x.Year).ToList() ?? new List<BbYearEndRankItem>(),
             IfpiSingleRanks = ifpi?.Entries?.OrderBy(x => x.Year).ToList() ?? new List<IfpiSingleRankEntry>(),
-            MelonMonthlyRun = melonRun,
+            MelonWeeklyRun = melonWeeklyRun,
+            MelonMonthlyRun = melonMonthlyRun,
             MelonYearEndRanks = melonYe ?? new List<BbYearEndRankItem>(),
             BbJapanRun = bbjRun,
             BbJapanYearEndRanks = bbjYe ?? new List<BbYearEndRankItem>(),
@@ -4048,10 +4050,10 @@ public sealed class OfflineRankingsService
         return (isKorean, isJapanese);
     }
 
-    private (MelonMonthlyChartRun? Run, List<BbYearEndRankItem> YearEnd) FindMelonTrackCharts(string artist, string track)
+    private (MelonWeeklyChartRun? WeeklyRun, MelonMonthlyChartRun? MonthlyRun, List<BbYearEndRankItem> YearEnd) FindMelonTrackCharts(string artist, string track)
     {
         var emptyYe = new List<BbYearEndRankItem>();
-        if (string.IsNullOrWhiteSpace(track)) return (null, emptyYe);
+        if (string.IsNullOrWhiteSpace(track)) return (null, null, emptyYe);
 
         var trackCands = new List<string> { FoldFullWidth(track) };
         var cleanTrack = FoldFullWidth(CleanTrackForChartMatch(track));
@@ -4078,45 +4080,90 @@ public sealed class OfflineRankingsService
             }
         }
 
-        if (matches.Count == 0) return (null, emptyYe);
+        if (matches.Count == 0) return (null, null, emptyYe);
 
-        // Prefer the match with the richest monthly run
-        var bestRunRec = matches
-            .Where(m => m.Peak > 0 && m.TotalMonths > 0)
-            .OrderByDescending(m => m.TotalMonths)
+        static bool IsWeeklyRecord(MelonOfflineRecord m) =>
+            string.Equals(m.Granularity, "w", StringComparison.OrdinalIgnoreCase)
+            || (m.TotalWeeks > 0 && m.DebutMonth.Length == 10);
+
+        // Prefer the richest official weekly run; fall back to monthly archive for pre-2008 classics
+        var bestWeeklyRec = matches
+            .Where(m => IsWeeklyRecord(m) && m.Peak > 0 && m.TotalWeeks > 0)
+            .OrderByDescending(m => m.TotalWeeks)
             .ThenBy(m => m.Peak)
             .FirstOrDefault();
 
-        MelonMonthlyChartRun? run = null;
-        if (bestRunRec != null)
+        MelonWeeklyChartRun? weeklyRun = null;
+        if (bestWeeklyRec != null)
         {
             var pts = new List<Bb200Point>();
-            if (bestRunRec.Points != null && bestRunRec.Points.Count >= 2
-                && DateTime.TryParseExact(bestRunRec.DebutMonth + "-01", "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out var debutDt))
+            if (bestWeeklyRec.Points != null && bestWeeklyRec.Points.Count >= 2
+                && DateTime.TryParseExact(bestWeeklyRec.DebutMonth, "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out var debutDt))
             {
-                for (int i = 0; i + 1 < bestRunRec.Points.Count; i += 2)
+                for (int i = 0; i + 1 < bestWeeklyRec.Points.Count; i += 2)
                 {
-                    var dt = debutDt.AddMonths(bestRunRec.Points[i]);
+                    var dt = debutDt.AddDays(bestWeeklyRec.Points[i] * 7);
                     pts.Add(new Bb200Point
                     {
-                        Date = dt.ToString("yyyy-MM"),
-                        Rank = bestRunRec.Points[i + 1]
+                        Date = dt.ToString("yyyy-MM-dd"),
+                        Rank = bestWeeklyRec.Points[i + 1]
                     });
                 }
             }
 
-            run = new MelonMonthlyChartRun
+            weeklyRun = new MelonWeeklyChartRun
             {
-                SongId = bestRunRec.SongId,
-                Peak = bestRunRec.Peak,
-                DebutRank = bestRunRec.DebutRank,
-                DebutMonth = bestRunRec.DebutMonth,
-                LastMonth = bestRunRec.LastMonth,
-                TotalMonths = bestRunRec.TotalMonths,
-                MonthsAtNo1 = bestRunRec.MonthsAtNo1,
-                MonthsInTop10 = bestRunRec.MonthsInTop10,
+                SongId = bestWeeklyRec.SongId,
+                Peak = bestWeeklyRec.Peak,
+                DebutRank = bestWeeklyRec.DebutRank,
+                DebutDate = bestWeeklyRec.DebutMonth,
+                LastDate = bestWeeklyRec.LastMonth,
+                TotalWeeks = bestWeeklyRec.TotalWeeks,
+                WeeksAtNo1 = bestWeeklyRec.MonthsAtNo1,
+                WeeksInTop10 = bestWeeklyRec.MonthsInTop10,
                 Points = pts
             };
+        }
+
+        MelonMonthlyChartRun? monthlyRun = null;
+        if (weeklyRun == null)
+        {
+            var bestMonthlyRec = matches
+                .Where(m => !IsWeeklyRecord(m) && m.Peak > 0 && m.TotalMonths > 0)
+                .OrderByDescending(m => m.TotalMonths)
+                .ThenBy(m => m.Peak)
+                .FirstOrDefault();
+
+            if (bestMonthlyRec != null)
+            {
+                var pts = new List<Bb200Point>();
+                if (bestMonthlyRec.Points != null && bestMonthlyRec.Points.Count >= 2
+                    && DateTime.TryParseExact(bestMonthlyRec.DebutMonth + "-01", "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out var debutDt))
+                {
+                    for (int i = 0; i + 1 < bestMonthlyRec.Points.Count; i += 2)
+                    {
+                        var dt = debutDt.AddMonths(bestMonthlyRec.Points[i]);
+                        pts.Add(new Bb200Point
+                        {
+                            Date = dt.ToString("yyyy-MM"),
+                            Rank = bestMonthlyRec.Points[i + 1]
+                        });
+                    }
+                }
+
+                monthlyRun = new MelonMonthlyChartRun
+                {
+                    SongId = bestMonthlyRec.SongId,
+                    Peak = bestMonthlyRec.Peak,
+                    DebutRank = bestMonthlyRec.DebutRank,
+                    DebutMonth = bestMonthlyRec.DebutMonth,
+                    LastMonth = bestMonthlyRec.LastMonth,
+                    TotalMonths = bestMonthlyRec.TotalMonths,
+                    MonthsAtNo1 = bestMonthlyRec.MonthsAtNo1,
+                    MonthsInTop10 = bestMonthlyRec.MonthsInTop10,
+                    Points = pts
+                };
+            }
         }
 
         var mergedYe = matches
@@ -4127,7 +4174,7 @@ public sealed class OfflineRankingsService
             .OrderBy(x => x.Year)
             .ToList();
 
-        return (run, mergedYe);
+        return (weeklyRun, monthlyRun, mergedYe);
     }
 
     private Bb200ChartRun? FindBbJapanRun(string artist, string track)
@@ -4386,7 +4433,7 @@ public sealed class OfflineRankingsService
         }
 
         return matches
-            .OrderByDescending(m => m.TotalMonths)
+            .OrderByDescending(m => m.TotalWeeks > 0 ? m.TotalWeeks : m.TotalMonths)
             .ThenBy(m => m.Peak > 0 ? m.Peak : 999)
             .Select(m => m.SongId)
             .FirstOrDefault();

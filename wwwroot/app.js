@@ -81,11 +81,14 @@
       ))
       || (lm && lm.spotify && lm.spotify.albumStreams >= 1000000000)
       || (lm && lm.hddWeekly && lm.hddWeekly.rank > 0 && lm.hddWeekly.rank <= 10)
+      || (lm && lm.appleMusicUsAlbumRealtime && lm.appleMusicUsAlbumRealtime.rank > 0 && lm.appleMusicUsAlbumRealtime.rank <= 10)
+      || (lm && lm.appleMusicGlobalAlbumDaily && lm.appleMusicGlobalAlbumDaily.rank > 0 && lm.appleMusicGlobalAlbumDaily.rank <= 10)
     );
 
     const isSingleMegaSmash = Boolean(
       (ta && ta.hot100Run && ta.hot100Run.peak > 0 && ta.hot100Run.peak <= 10)
       || (ta && ta.spotifyDaily && ta.spotifyDaily.peak > 0 && ta.spotifyDaily.peak <= 20)
+      || (ta && ta.melonWeeklyRun && ta.melonWeeklyRun.peak > 0 && ta.melonWeeklyRun.peak <= 10)
       || (ta && ta.melonMonthlyRun && ta.melonMonthlyRun.peak > 0 && ta.melonMonthlyRun.peak <= 10)
       || (ta && ta.bbJapanRun && ta.bbJapanRun.peak > 0 && ta.bbJapanRun.peak <= 10)
       || Boolean(ta && ta.oriconSingleNo1)
@@ -93,6 +96,8 @@
       || (lm && lm.spotify && lm.spotify.trackStreams >= 300000000)
       || (lm && lm.melonRealtime && lm.melonRealtime.rank > 0 && lm.melonRealtime.rank <= 20)
       || (lm && lm.melonDaily && lm.melonDaily.rank > 0 && lm.melonDaily.rank <= 20)
+      || (lm && lm.appleMusicUsSongRealtime && lm.appleMusicUsSongRealtime.rank > 0 && lm.appleMusicUsSongRealtime.rank <= 20)
+      || (lm && lm.appleMusicGlobalSongDaily && lm.appleMusicGlobalSongDaily.rank > 0 && lm.appleMusicGlobalSongDaily.rank <= 20)
     );
 
     // 第三层：触发商业与单曲榜单置顶的 3 个条件
@@ -1754,6 +1759,20 @@
       } else if (run.daysAtPeak > 0) {
         statsItems.push(`<strong>${run.daysAtPeak} 天</strong><span>峰值天数</span>`);
       }
+    } else if (activeSingleChart === 'melon' && ta && ta.isKoreanTrack && ta.melonWeeklyRun && Array.isArray(ta.melonWeeklyRun.points) && ta.melonWeeklyRun.points.length >= 2) {
+      const run = ta.melonWeeklyRun;
+      title = 'Melon 周榜历史走势';
+      pts = run.points;
+      yCap = 100;
+      peak = run.peak;
+      debutDate = run.debutDate || pts[0].date;
+      lastDate = run.lastDate || pts[pts.length - 1].date;
+      statsItems = [
+        `<strong>#${run.debutRank || pts[0].rank}</strong><span>空降位次</span>`,
+        `<strong>${run.weeksInTop10 || 0} 周</strong><span>Top 10</span>`,
+        `<strong>${run.totalWeeks || pts.length} 周</strong><span>总在榜</span>`
+      ];
+      if (run.weeksAtNo1 > 0) statsItems.push(`<strong>${run.weeksAtNo1} 周</strong><span>冠军周数</span>`);
     } else if (activeSingleChart === 'melon' && ta && ta.isKoreanTrack && ta.melonMonthlyRun && Array.isArray(ta.melonMonthlyRun.points) && ta.melonMonthlyRun.points.length >= 2) {
       const run = ta.melonMonthlyRun;
       title = 'Melon 月榜历史走势';
@@ -2424,9 +2443,11 @@
     const hasHdd = Boolean(lm && (lm.hddWeekly || lm.hddYtd));
     const melonUrl = (lm && lm.melonRealtime && lm.melonRealtime.songUrl)
       || (lm && lm.melonDaily && lm.melonDaily.songUrl)
-      || (ta && ta.melonMonthlyRun && ta.melonMonthlyRun.songId
-        ? `https://www.melon.com/song/detail.htm?songId=${ta.melonMonthlyRun.songId}`
-        : '');
+      || (ta && ta.melonWeeklyRun && ta.melonWeeklyRun.songId
+        ? `https://www.melon.com/song/detail.htm?songId=${ta.melonWeeklyRun.songId}`
+        : (ta && ta.melonMonthlyRun && ta.melonMonthlyRun.songId
+          ? `https://www.melon.com/song/detail.htm?songId=${ta.melonMonthlyRun.songId}`
+          : ''));
     const hasMelon = Boolean(melonUrl);
     wikiBtn.classList.toggle('hidden', !hasWiki);
     if (mbBtn) {
@@ -2883,6 +2904,50 @@
       ));
     }
 
+    const formatLiveRankMoveZh = (item) => {
+      if (!item) return '';
+      if (item.changeType === 'up' && item.change > 0) return `↑${item.change}`;
+      if (item.changeType === 'down' && item.change < 0) return `↓${Math.abs(item.change)}`;
+      if (item.changeType === 'new') return '新进';
+      return '持平';
+    };
+
+    if (lm && lm.appleMusicUsAlbumRealtime && lm.appleMusicUsAlbumRealtime.rank > 0) {
+      const amAlbRt = lm.appleMusicUsAlbumRealtime;
+      const subParts = ['实时', formatLiveRankMoveZh(amAlbRt)];
+      commercialTiles.push(tile(
+        true,
+        'AM 美区专辑',
+        `#${amAlbRt.rank}`,
+        '',
+        escapeHtml(subParts.filter(Boolean).join(' · ')),
+        amAlbRt.rank === 1 ? 'sub-accent' : '',
+        `Apple Music 美区实时专辑榜 Top 200 #${amAlbRt.rank}${amAlbRt.updatedLabel ? `（${amAlbRt.updatedLabel}）` : ''}`
+      ));
+    }
+
+    if (lm && lm.appleMusicGlobalAlbumDaily && lm.appleMusicGlobalAlbumDaily.rank > 0) {
+      const amAlbDay = lm.appleMusicGlobalAlbumDaily;
+      let sub = `峰 #${amAlbDay.peak} · 在榜 ${amAlbDay.days} 天`;
+      if (amAlbDay.usRank > 0) sub = `美区 #${amAlbDay.usRank} · 在榜 ${amAlbDay.days} 天`;
+      else if (amAlbDay.peak === 1 && amAlbDay.daysAtPeak > 0) sub = `日冠 ${amAlbDay.daysAtPeak} 天 · 在榜 ${amAlbDay.days} 天`;
+      const tipParts = [`Apple Music 全球专辑日榜 Top 200 #${amAlbDay.rank}`];
+      const mv = formatLiveRankMoveZh(amAlbDay);
+      if (mv) tipParts.push(mv);
+      if (amAlbDay.usRank > 0) tipParts.push(`当日美区 #${amAlbDay.usRank}`);
+      tipParts.push(`峰 #${amAlbDay.peak}${amAlbDay.daysAtPeak > 0 ? ` (x${amAlbDay.daysAtPeak})` : ''} · 在榜 ${amAlbDay.days} 天`);
+      if (amAlbDay.chartDate) tipParts.push(amAlbDay.chartDate);
+      commercialTiles.push(tile(
+        true,
+        'AM 全球专辑日榜',
+        `#${amAlbDay.rank}`,
+        '',
+        escapeHtml(sub),
+        amAlbDay.rank === 1 ? 'sub-accent' : '',
+        tipParts.join(' · ')
+      ));
+    }
+
     // Track/Single-level Charts & Streaming (strictly separated into Single Card)
     if (ta && ta.hot100Run && ta.hot100Run.peak > 0) {
       const hr = ta.hot100Run;
@@ -2952,13 +3017,43 @@
       ));
     }
 
-    const formatMelonMoveZh = (item) => {
-      if (!item) return '';
-      if (item.changeType === 'up' && item.change > 0) return `↑${item.change}`;
-      if (item.changeType === 'down' && item.change < 0) return `↓${Math.abs(item.change)}`;
-      if (item.changeType === 'new') return '新进';
-      return '持平';
-    };
+    if (lm && lm.appleMusicUsSongRealtime && lm.appleMusicUsSongRealtime.rank > 0) {
+      const amSongRt = lm.appleMusicUsSongRealtime;
+      const subParts = ['实时', formatLiveRankMoveZh(amSongRt)];
+      singleTiles.push(tile(
+        true,
+        'AM 美区实时',
+        `#${amSongRt.rank}`,
+        '',
+        escapeHtml(subParts.filter(Boolean).join(' · ')),
+        amSongRt.rank === 1 ? 'sub-accent' : '',
+        `Apple Music 美区实时单曲榜 Top 200 #${amSongRt.rank}${amSongRt.updatedLabel ? `（${amSongRt.updatedLabel}）` : ''}`
+      ));
+    }
+
+    if (lm && lm.appleMusicGlobalSongDaily && lm.appleMusicGlobalSongDaily.rank > 0) {
+      const amSongDay = lm.appleMusicGlobalSongDaily;
+      let sub = `峰 #${amSongDay.peak} · 在榜 ${amSongDay.days} 天`;
+      if (amSongDay.usRank > 0) sub = `美区 #${amSongDay.usRank} · 在榜 ${amSongDay.days} 天`;
+      else if (amSongDay.peak === 1 && amSongDay.daysAtPeak > 0) sub = `日冠 ${amSongDay.daysAtPeak} 天 · 在榜 ${amSongDay.days} 天`;
+      const tipParts = [`Apple Music 全球单曲日榜 Top 200 #${amSongDay.rank}`];
+      const mv = formatLiveRankMoveZh(amSongDay);
+      if (mv) tipParts.push(mv);
+      if (amSongDay.usRank > 0) tipParts.push(`当日美区 #${amSongDay.usRank}`);
+      tipParts.push(`峰 #${amSongDay.peak}${amSongDay.daysAtPeak > 0 ? ` (x${amSongDay.daysAtPeak})` : ''} · 在榜 ${amSongDay.days} 天`);
+      if (amSongDay.chartDate) tipParts.push(amSongDay.chartDate);
+      singleTiles.push(tile(
+        true,
+        'AM 全球日榜',
+        `#${amSongDay.rank}`,
+        '',
+        escapeHtml(sub),
+        amSongDay.rank === 1 ? 'sub-accent' : '',
+        tipParts.join(' · ')
+      ));
+    }
+
+    const formatMelonMoveZh = formatLiveRankMoveZh;
 
     // Melon live realtime (TOP100 / HOT100) & daily charts (backend already gates Korean tracks)
     if (lm && lm.melonRealtime && lm.melonRealtime.rank > 0) {
@@ -2993,9 +3088,25 @@
       ));
     }
 
-    // Melon historical charts (Korean songs only)
+    // Melon historical charts (Korean songs only: weekly preferred, monthly fallback for pre-2008 classics)
     if (ta && ta.isKoreanTrack) {
-      if (ta.melonMonthlyRun && ta.melonMonthlyRun.peak > 0) {
+      if (ta.melonWeeklyRun && ta.melonWeeklyRun.peak > 0) {
+        const wr = ta.melonWeeklyRun;
+        const hasChart = Array.isArray(wr.points) && wr.points.length >= 2;
+        const sub = wr.weeksAtNo1 > 0
+          ? `夺冠 ${wr.weeksAtNo1} 周 · 在榜 ${wr.totalWeeks} 周`
+          : `在榜 ${wr.totalWeeks} 周${hasChart ? ' · 走势' : ''}`;
+        singleTiles.push(tile(
+          true,
+          'Melon 周榜',
+          `#${wr.peak}`,
+          '',
+          sub,
+          wr.peak === 1 ? 'sub-accent' : '',
+          hasChart ? '点击展开/收起韩国 Melon 历史周榜走势图' : '韩国 Melon 历史周榜最高位次',
+          hasChart ? { action: 'toggle-singlechart:melon', isOpen: activeSingleChart === 'melon' } : {}
+        ));
+      } else if (ta.melonMonthlyRun && ta.melonMonthlyRun.peak > 0) {
         const mr = ta.melonMonthlyRun;
         const hasChart = Array.isArray(mr.points) && mr.points.length >= 2;
         const sub = mr.monthsAtNo1 > 0

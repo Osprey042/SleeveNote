@@ -37,6 +37,7 @@
   - **Oricon 日本公信榜（专辑）**：内置 1991–2026 历史周冠专辑库（1,483 专，含夺冠周数与周销）+ 维基百科专辑页周榜峰值解析。
   - **IFPI 全球专辑年榜**（142 专）、**RIAA 官方认证**（2,080 专 + 实时查询）、**RIAJ 日本唱片认证**（金唱片 / 白金 / 百万，来自维基认证表）。
   - **Spotify 专辑流媒**：Kworb 累计流媒与日增（内置 Top 3,000 艺人索引，小众/独立艺人通过 Wikidata / Wikipedia / MusicBrainz 自动反查 Artist ID）。
+  - **Apple Music 实时与日榜（专辑）**：支持 **AM 美区实时专辑榜 Top 200**（30 分钟缓存，Kworb 主源 + Apple RSS v2 兜底与链接）与 **AM 全球专辑日榜 Top 200**（2 小时缓存，含当日 US 位次、历史峰值与在榜天数）。
   - **HDD（Hits Daily Double）** 美区周榜/年度榜实时追踪、**ChartMasters (CSPC)** 全球销量（已内置 428 张精选，支持油猴脚本持续扩充）。
 
 ### 3. 单曲区：独立单曲榜单与交互折线图
@@ -44,8 +45,9 @@
 - **Billboard Hot 100**：历史周榜走势（32,813 曲，1958–2027）与年终榜（6,424 曲）。
 - **UK 英国官方单曲周榜**：Official Charts Company 实时历史周榜走势。
 - **Spotify 全球日榜 Top 200 & 单曲流媒**：12,173 曲离线峰值索引 + Kworb 实时走势（长青老歌自动切换按周历史归档折线图，完整保留真实日榜峰值与单日最高流媒）。
+- **Apple Music 实时与日榜（单曲）**：支持 **AM 美区实时单曲榜 Top 200**（30 分钟缓存，Kworb 主源 + Apple RSS v2 兜底与链接）与 **AM 全球单曲日榜 Top 200**（2 小时缓存，含当日 US 位次、历史峰值、夺冠天数与在榜天数）。
 - **IFPI 全球单曲年榜**（96 曲）。
-- **Melon 韩国榜单（仅韩文歌曲显示）**：支持 **Melon 实时榜（TOP100 / HOT100，15 分钟缓存）与日榜 Top 100（2 小时缓存）原生直连追踪**（含位次涨跌与参考源栏 `Melon ↗` 直达）；内置 2000–2023 月榜走势与 1990–2025 年终 KPOP Top 100（共 9,119 曲），支持双语艺人名匹配。
+- **Melon 韩国榜单（仅韩文歌曲显示）**：支持 **Melon 实时榜（TOP100 / HOT100，15 分钟缓存）与日榜 Top 100（2 小时缓存）原生直连追踪**（含位次涨跌与参考源栏 `Melon ↗` 直达）；内置 **官方 2008-07–2026-12 共 961 周历史周榜 Top 100 走势**（9,276 曲，最多 96 点抽稀）、2000–2008 早期月榜兜底（2,700 曲）与 1990–2025 年终 KPOP Top 100（共 **12,820 曲**），支持双语艺人名匹配。
 - **Oricon 日本公信榜（单曲）**：内置 1967–2026 历史周冠单曲库（2,008 曲，含夺冠周数与周销），支持日文 / 英文 / 中文跨语种匹配。
 - **Billboard Japan Hot 100（仅日文歌曲显示）**：内置官方 2008–2026 共 981 周历史周榜走势（20,481 曲）与 19 年年终 Top 100（1,360 曲），支持日文/罗马音艺人匹配。
 
@@ -59,7 +61,7 @@
 - 个人数据统一存放在 `%LocalAppData%\AppleMusicCompanion\`（升级覆盖程序本体不会丢失数据）：
   - `companion.db`：单曲/专辑/艺人播放次数、聆听时长、0.1 精度 10 分制评分与短评、乐评缓存（schema `v31`，Taylor Swift 等重录专辑/单曲与原版严格隔离）。
   - `aoty_overrides.json`：油猴同步与手动导入的 RYM / AOTY / ChartMasters 覆盖数据（优先级高于内置库）。
-  - `live_metrics_cache.json`：Kworb / OCC / HDD / Melon 实时与日榜磁盘缓存（`v4`）。
+  - `live_metrics_cache.json`：Kworb / OCC / HDD / Apple Music / Melon 实时与日榜磁盘缓存（`v5`）。
   - `logs\app-YYYYMMDD.log`：按天滚动的运行诊断日志（保留 7 天，可在设置页或托盘右键菜单一键打开）。
 - 支持软件内一键 **JSON / CSV 导出**、**SQLite 热备份与完整性校验恢复（自动生成 `.bak` 安全备份）** 及 **统一诊断日志 / 信息复制**。
 
@@ -107,7 +109,7 @@ winget install Microsoft.DotNet.SDK.8
 仓库内提供各榜单离线库的同步构建脚本，可按需重新抓取更新 `Data\` 下的 JSON 数据：
 - `sync_bb200.ps1` / `sync_hot100.ps1` / `sync_bb_yearend.ps1`：Billboard 200 / Hot 100 周榜与年终榜
 - `sync_spotify_daily.ps1` / `sync_kworb_artists.ps1`：Spotify 全球日榜索引与 Kworb 艺人索引
-- `sync_melon_charts.ps1`：Melon 历史月榜与年终榜
+- `sync_melon_charts.ps1`：Melon 官方历史周榜（2008–至今，支持 `-Incremental` 增量缓存）、早期月榜兜底与年终榜
 - `sync_bbjapan_charts.ps1`：Billboard Japan Hot 100 历史周榜与年终榜
 - `sync_oricon_charts.ps1`：Oricon 日本公信榜历史周冠专辑（1991–2026）与单曲（1967–2026）
 - `sync_ifpi_charts.ps1` / `sync_riaa_albums.ps1` / `sync_rs500_2023.ps1` / `sync_yearends.ps1` / `sync_decade_2010s.ps1` / `sync_user_scores.ps1` / `sync_gma_awards.ps1` / `sync_kr_awards.ps1` / `sync_jp_awards.ps1` / `sync_grammy_details.ps1`
