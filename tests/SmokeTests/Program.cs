@@ -140,5 +140,52 @@ Test("AppLogger HttpUserAgent is unified and clean", () =>
     Assert(!ua.Contains("github.com/local", StringComparison.OrdinalIgnoreCase), $"Placeholder URL in UA: {ua}");
 });
 
+// 5. LocalSyncServerService origin allowlist security check
+Test("LocalSyncServerService rejects null origin and allows whitelisted hosts & extensions", () =>
+{
+    Assert(!LocalSyncServerService.IsAllowedOrigin("null"), "Literal 'null' origin must be rejected");
+    Assert(!LocalSyncServerService.IsAllowedOrigin("NULL"), "Case-insensitive 'NULL' origin must be rejected");
+    Assert(!LocalSyncServerService.IsAllowedOrigin(null), "Empty/null origin must be rejected");
+    Assert(!LocalSyncServerService.IsAllowedOrigin("https://evil.example.com"), "Unlisted host must be rejected");
+    Assert(!LocalSyncServerService.IsAllowedOrigin("https://rateyourmusic.com.evil.com"), "Suffix spoofing host must be rejected");
+
+    Assert(LocalSyncServerService.IsAllowedOrigin("https://rateyourmusic.com"), "rateyourmusic.com should be allowed");
+    Assert(LocalSyncServerService.IsAllowedOrigin("https://www.albumoftheyear.org"), "albumoftheyear.org subdomain should be allowed");
+    Assert(LocalSyncServerService.IsAllowedOrigin("https://chartmasters.org"), "chartmasters.org should be allowed");
+    Assert(LocalSyncServerService.IsAllowedOrigin("chrome-extension://dhdgffkkebhmkfjojejmpbldmpobfkfo"), "chrome-extension:// origin should be allowed");
+    Assert(LocalSyncServerService.IsAllowedOrigin("moz-extension://12345678-1234-1234-1234-123456789abc"), "moz-extension:// origin should be allowed");
+});
+
+// 6. Spotify multi-artist & album key cleaning check
+Test("MetadataCleaner normalizes typical Spotify multi-artist and album keys", () =>
+{
+    var (splitArtist, splitAlbum) = MetadataCleaner.SplitCompositeArtistAlbum("Taylor Swift, Bon Iver", "folklore (Deluxe)");
+    Assert(splitArtist.Contains("Taylor Swift", StringComparison.OrdinalIgnoreCase), $"Unexpected split artist: {splitArtist}");
+    Assert(!string.IsNullOrWhiteSpace(splitAlbum), "Split album should not be empty");
+
+    var cleanAlbum = MetadataCleaner.CleanAlbumTitle(splitAlbum);
+    Assert(cleanAlbum.Equals("folklore", StringComparison.OrdinalIgnoreCase), $"Expected clean album 'folklore', got '{cleanAlbum}'");
+
+    var artistKey = MetadataCleaner.BuildArtistKey(splitArtist);
+    var albumKey = MetadataCleaner.BuildAlbumKey(splitArtist, cleanAlbum);
+    var trackKey = MetadataCleaner.BuildTrackKey(splitArtist, "exile");
+
+    Assert(!string.IsNullOrWhiteSpace(artistKey) && artistKey.StartsWith("taylor swift", StringComparison.Ordinal),
+        $"Unexpected Spotify multi-artist key: {artistKey}");
+    Assert(albumKey.StartsWith("taylor swift", StringComparison.Ordinal)
+        && albumKey.EndsWith("::folklore", StringComparison.Ordinal)
+        && !albumKey.Contains("deluxe", StringComparison.OrdinalIgnoreCase),
+        $"Unexpected Spotify album key: {albumKey}");
+    Assert(trackKey.StartsWith("taylor swift", StringComparison.Ordinal)
+        && trackKey.EndsWith("::exile", StringComparison.Ordinal),
+        $"Unexpected Spotify track key: {trackKey}");
+
+    var daftAlbumKey = MetadataCleaner.BuildAlbumKey("Daft Punk, Pharrell Williams", "Random Access Memories (Deluxe)");
+    Assert(daftAlbumKey.StartsWith("daft punk", StringComparison.Ordinal)
+        && daftAlbumKey.EndsWith("::random access memories", StringComparison.Ordinal)
+        && !daftAlbumKey.Contains("deluxe", StringComparison.OrdinalIgnoreCase),
+        $"Unexpected multi-artist album key: {daftAlbumKey}");
+});
+
 Console.WriteLine($"SmokeTests summary: {passed} passed, {failed} failed.");
 return failed == 0 ? 0 : 1;

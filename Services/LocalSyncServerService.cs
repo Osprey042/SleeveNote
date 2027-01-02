@@ -370,11 +370,10 @@ public sealed class LocalSyncServerService : IDisposable
         return -1;
     }
 
-    internal static bool IsAllowedOrigin(string? origin)
+    public static bool IsAllowedOrigin(string? origin)
     {
         if (string.IsNullOrWhiteSpace(origin)) return false;
         var trimmed = origin.Trim();
-        if (trimmed.Equals("null", StringComparison.OrdinalIgnoreCase)) return true;
         if (!Uri.TryCreate(trimmed, UriKind.Absolute, out var uri)) return false;
 
         // Allow browser userscript extension origins (Tampermonkey / Violentmonkey MV3 in Edge/Chrome/Firefox)

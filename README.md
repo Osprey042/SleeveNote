@@ -1,6 +1,13 @@
 # Sleeve Note (Windows)
 
-面向 **Apple Music（微软商店版）+ QQ音乐 + 网易云音乐** 的通用乐评、榜单与聆听统计桌面侧边栏伴侣（.NET 8 WPF + WebView2 + SQLite + 原生 HTML/CSS/JS）。
+<!-- =========================================================================
+  [截图与演示视频占位区块 / Screenshots & Demo Video Placeholder]
+  后续可直接在此处拖入界面截图（PNG/JPG/WebP）或演示视频（MP4/GIF）：
+  - 界面截图示例：![Sleeve Note 界面预览](docs/screenshot.png)
+  - 演示视频示例：在 GitHub 网页编辑 README.md 时直接拖入 MP4 文件即可生成视频播放器
+========================================================================== -->
+
+面向 **Apple Music（微软商店版）+ Spotify + QQ音乐 + 网易云音乐** 的通用乐评、榜单与聆听统计桌面侧边栏伴侣（.NET 8 WPF + WebView2 + SQLite + 原生 HTML/CSS/JS）。
 
 采用 Apple Music 原生 Liquid Glass / HIG 视觉规范（提供 **`专辑沉浸` / `深色` / `浅色`** 三套主题），自动跟随当前正在播放的客户端贴边展示，实时呈现专辑乐评、格莱美、专辑商业销量与独立的单曲多国榜单走势折线图，并精准记录个人听歌次数、聆听时长、0.1 精度评分与短评。
 
@@ -9,7 +16,7 @@
 ## 核心功能
 
 ### 1. 多端自动跟随与桌面交互
-- **三端 SMTC 自动监听与无缝切换**：自动识别 `Apple Music`、`QQ音乐`、`网易云音乐`，播放哪端即自动跟随；自动清洗 QQ 音乐 `(Explicit)` 与 `/` 多歌手格式，网易云缺失专辑名时通过 iTunes Search API 自动反查补全。
+- **四端 SMTC 自动监听与无缝切换**：自动识别 `Apple Music`、`Spotify`（桌面端与微软商店版）、`QQ音乐`、`网易云音乐`，播放哪端即自动跟随；自动过滤 Spotify 广告/空闲占位，清洗 QQ 音乐 `(Explicit)` 与 `/` 多歌手格式，网易云缺失专辑名时通过 iTunes Search API 自动反查补全。
 - **高 DPI 智能贴边与边缘细线**：支持 PerMonitorV2 高 DPI 自动吸附（过滤桌面歌词/工具窗），支持贴左 / 贴右 / 自由悬浮；主窗口最大化时切换为抽屉模式，可收起为 `10×88` 边缘细线并鼠标悬停唤起。
 - **托盘常驻与稳健剪贴板**：最小化到托盘后锁存不回弹，托盘左键单击即可唤起；剪贴板读写内置多轮重试与 Win32 原生兜底。
 
@@ -53,10 +60,10 @@
 ## 安装与使用
 
 ### 方式一：直接解压运行（推荐，免装 .NET 环境）
-从 `release\` 目录获取 **`SleeveNote_v1.1.0_win-x64-standalone.zip`**，解压到独立文件夹后双击 **`SleeveNote.exe`** 即可运行。
+从 `release\` 目录获取 **`SleeveNote_v1.1.1_win-x64-standalone.zip`**，解压到独立文件夹后双击 **`SleeveNote.exe`** 即可运行。
 - 已内置完整的 **.NET 8 Desktop Runtime**（`--self-contained true`），Windows 10 / 11 64 位系统开箱即用，无需额外安装 .NET 框架。
 - 若系统缺少 Microsoft Edge WebView2 Runtime，启动时会自动弹出中文引导并可一键前往微软官网下载。
-- 若已安装 .NET 8 Desktop Runtime，也可选用体积更小的框架依赖版 `release\SleeveNote_v1.1.0_win-x64.zip`。
+- 若已安装 .NET 8 Desktop Runtime，也可选用体积更小的框架依赖版 `release\SleeveNote_v1.1.1_win-x64.zip`。
 
 > **公开 Beta 说明**：当前版本尚未进行商业代码签名，也暂未提供独立安装器。下载运行可能触发 Windows SmartScreen 未知发布者提示，可通过随附的 `release\SHA256SUMS.txt` 核对压缩包与 `SleeveNote.exe` 哈希后选择“仍要运行”。若开启过“开机自动启动”，卸载删除文件夹前请先在设置中关闭该开关。
 
@@ -82,7 +89,7 @@ winget install Microsoft.DotNet.SDK.8
 
 ### 发布前实机验收清单（人工确认）
 自动化测试（`tests\SmokeTests`）已覆盖重录隔离、榜单匹配、SQLite 与请求头规范
-- [ ] Apple Music / QQ 音乐 / 网易云音乐三端切歌自动跟随与高 DPI 贴边
+- [ ] Apple Music / Spotify / QQ 音乐 / 网易云音乐四端切歌自动跟随与高 DPI 贴边
 - [ ] 最小化到托盘与左键单击恢复、边缘细线悬停展开
 - [ ] 油猴脚本 `127.0.0.1:47832` 回环同步与设置页「打开运行日志 / 复制诊断信息」
 - [ ] 断网或超时场景下离线库回退与 toast 重试提示

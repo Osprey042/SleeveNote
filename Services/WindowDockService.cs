@@ -126,6 +126,8 @@ public sealed class WindowDockService : IDisposable
         if (sourceAppId.Contains("cloudmusic", StringComparison.OrdinalIgnoreCase)
             || sourceAppId.Contains("NetEase", StringComparison.OrdinalIgnoreCase)) return "cloudmusic";
         if (sourceAppId.Contains("QQMusic", StringComparison.OrdinalIgnoreCase)) return "qqmusic";
+        if (sourceAppId.Contains("Spotify.exe", StringComparison.OrdinalIgnoreCase)
+            || sourceAppId.Contains("SpotifyAB.SpotifyMusic", StringComparison.OrdinalIgnoreCase)) return "spotify";
         if (sourceAppId.Contains("AppleMusic", StringComparison.OrdinalIgnoreCase)
             || sourceAppId.Contains("AppleInc.AppleMusicWin", StringComparison.OrdinalIgnoreCase)) return "apple";
         return string.Empty;
@@ -654,6 +656,9 @@ public sealed class WindowDockService : IDisposable
         IntPtr bestNcm = IntPtr.Zero;
         long bestNcmArea = 0;
         bool bestNcmIsOrpheus = false;
+        IntPtr bestSpotify = IntPtr.Zero;
+        long bestSpotifyArea = 0;
+        bool bestSpotifyIsChrome = false;
 
         EnumWindows((hwnd, _) =>
         {
@@ -761,25 +766,68 @@ public sealed class WindowDockService : IDisposable
                     }
                 }
             }
+            else if (procName.Equals("Spotify", StringComparison.OrdinalIgnoreCase))
+            {
+                if (IsIconic(hwnd))
+                {
+                    return true;
+                }
+
+                int exStyle = GetWindowLong(hwnd, GWL_EXSTYLE);
+                if ((exStyle & WS_EX_TOOLWINDOW) != 0)
+                {
+                    return true;
+                }
+
+                if (TryGetVisualRect(hwnd, out var rect))
+                {
+                    long w = rect.Right - rect.Left;
+                    long h = rect.Bottom - rect.Top;
+                    long area = w * h;
+                    if (w > 400 && h > 300)
+                    {
+                        var cls = GetWindowClassName(hwnd);
+                        bool isChrome = cls.StartsWith("Chrome_WidgetWin_", StringComparison.OrdinalIgnoreCase);
+                        if (bestSpotify == IntPtr.Zero
+                            || (isChrome && !bestSpotifyIsChrome)
+                            || (isChrome == bestSpotifyIsChrome && area > bestSpotifyArea))
+                        {
+                            bestSpotify = hwnd;
+                            bestSpotifyArea = area;
+                            bestSpotifyIsChrome = isChrome;
+                        }
+                    }
+                }
+            }
 
             return true;
         }, IntPtr.Zero);
 
+        if (preferredPlayer == "spotify")
+        {
+            if (bestSpotify != IntPtr.Zero) return bestSpotify;
+            if (bestApple != IntPtr.Zero) return bestApple;
+            if (bestQq != IntPtr.Zero) return bestQq;
+            return bestNcm;
+        }
         if (preferredPlayer == "cloudmusic")
         {
             if (bestNcm != IntPtr.Zero) return bestNcm;
             if (bestQq != IntPtr.Zero) return bestQq;
+            if (bestSpotify != IntPtr.Zero) return bestSpotify;
             return bestApple;
         }
         if (preferredPlayer == "qqmusic")
         {
             if (bestQq != IntPtr.Zero) return bestQq;
             if (bestNcm != IntPtr.Zero) return bestNcm;
+            if (bestSpotify != IntPtr.Zero) return bestSpotify;
             return bestApple;
         }
         if (preferredPlayer == "apple")
         {
             if (bestApple != IntPtr.Zero) return bestApple;
+            if (bestSpotify != IntPtr.Zero) return bestSpotify;
             if (bestQq != IntPtr.Zero) return bestQq;
             return bestNcm;
         }
@@ -787,11 +835,13 @@ public sealed class WindowDockService : IDisposable
         // No active playback preference yet: prefer whichever supported player is currently foreground
         var fg = GetForegroundWindow();
         var fgRoot = fg != IntPtr.Zero ? GetAncestor(fg, GA_ROOT) : IntPtr.Zero;
+        if (bestSpotify != IntPtr.Zero && (fg == bestSpotify || fgRoot == bestSpotify)) return bestSpotify;
         if (bestNcm != IntPtr.Zero && (fg == bestNcm || fgRoot == bestNcm)) return bestNcm;
         if (bestQq != IntPtr.Zero && (fg == bestQq || fgRoot == bestQq)) return bestQq;
         if (bestApple != IntPtr.Zero && (fg == bestApple || fgRoot == bestApple)) return bestApple;
 
         if (bestApple != IntPtr.Zero) return bestApple;
+        if (bestSpotify != IntPtr.Zero) return bestSpotify;
         if (bestQq != IntPtr.Zero) return bestQq;
         return bestNcm;
     }

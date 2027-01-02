@@ -323,8 +323,12 @@ public sealed class SmtcService : IDisposable
             var playbackInfo = session.GetPlaybackInfo();
             var statusEnum = playbackInfo?.PlaybackStatus ?? GlobalSystemMediaTransportControlsSessionPlaybackStatus.Closed;
             var isPlaying = statusEnum == GlobalSystemMediaTransportControlsSessionPlaybackStatus.Playing;
+            var sourceAppId = session.SourceAppUserModelId ?? string.Empty;
+            var isSpotifyAdOrIdle = IsSpotifySession(sourceAppId)
+                && IsSpotifyAdOrPlaceholder(mediaProps?.Title, mediaProps?.Artist);
 
             if (mediaProps == null || string.IsNullOrWhiteSpace(mediaProps.Title)
+                || isSpotifyAdOrIdle
                 || (!isPlaying && IsIdlePlaceholderTitle(mediaProps.Title)))
             {
                 if (_usingCloudMusicWindowFallback || TryReadCloudMusicWindowTrack(out _, out _, out _))
@@ -340,7 +344,7 @@ public sealed class SmtcService : IDisposable
             }
 
             // Active SMTC playback always takes precedence over NetEase window-title fallback
-            if (isPlaying || IsCloudMusicSession(session.SourceAppUserModelId ?? string.Empty))
+            if (isPlaying || IsCloudMusicSession(sourceAppId))
             {
                 _usingCloudMusicWindowFallback = false;
             }
@@ -353,7 +357,6 @@ public sealed class SmtcService : IDisposable
             var timeline = session.GetTimelineProperties();
 
             var rawTitle = mediaProps.Title?.Trim() ?? string.Empty;
-            var sourceAppId = session.SourceAppUserModelId ?? string.Empty;
             var displayTitle = (IsQQMusicSession(sourceAppId) || IsCloudMusicSession(sourceAppId))
                 ? MetadataCleaner.StripExplicitCleanTag(rawTitle)
                 : rawTitle;
@@ -575,7 +578,27 @@ public sealed class SmtcService : IDisposable
             || t.Equals("网易云音乐", StringComparison.OrdinalIgnoreCase)
             || t.Equals("NetEase Cloud Music", StringComparison.OrdinalIgnoreCase)
             || t.Equals("Apple Music", StringComparison.OrdinalIgnoreCase)
-            || t.Equals("QQ音乐", StringComparison.OrdinalIgnoreCase);
+            || t.Equals("QQ音乐", StringComparison.OrdinalIgnoreCase)
+            || t.Equals("Spotify", StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static bool IsSpotifyAdOrPlaceholder(string? title, string? artist)
+    {
+        if (string.IsNullOrWhiteSpace(title)) return true;
+        var t = title.Trim();
+        if (t.Equals("Advertisement", StringComparison.OrdinalIgnoreCase)
+            || t.Equals("Spotify", StringComparison.OrdinalIgnoreCase)
+            || t.Equals("Spotify Free", StringComparison.OrdinalIgnoreCase))
+        {
+            return true;
+        }
+        var a = (artist ?? string.Empty).Trim();
+        if ((t.Equals("广告", StringComparison.OrdinalIgnoreCase) || t.Equals("Sponsor", StringComparison.OrdinalIgnoreCase))
+            && (string.IsNullOrEmpty(a) || a.Equals("Spotify", StringComparison.OrdinalIgnoreCase)))
+        {
+            return true;
+        }
+        return false;
     }
 
     private void StartCloudMusicFallbackPolling()
@@ -783,9 +806,19 @@ public sealed class SmtcService : IDisposable
             || appId.Contains("NetEase", StringComparison.OrdinalIgnoreCase);
     }
 
+    private static bool IsSpotifySession(string appId)
+    {
+        if (string.IsNullOrWhiteSpace(appId)) return false;
+        return appId.Contains("Spotify.exe", StringComparison.OrdinalIgnoreCase)
+            || appId.Contains("SpotifyAB.SpotifyMusic", StringComparison.OrdinalIgnoreCase);
+    }
+
     private static bool IsSupportedSession(string appId)
     {
-        return IsAppleMusicSession(appId) || IsQQMusicSession(appId) || IsCloudMusicSession(appId);
+        return IsAppleMusicSession(appId)
+            || IsQQMusicSession(appId)
+            || IsCloudMusicSession(appId)
+            || IsSpotifySession(appId);
     }
 
     private void EmitDisconnected()

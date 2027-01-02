@@ -1,4 +1,4 @@
-param(
+﻿param(
     [ValidateSet("run", "build", "test", "publish", "release")]
     [string]$Mode = "run",
     [switch]$SelfContained
@@ -8,8 +8,14 @@ $ErrorActionPreference = "Stop"
 $ProjectDir = Split-Path -Parent $MyInvocation.MyCommand.Path
 Set-Location $ProjectDir
 
-# Refresh PATH so newly installed dotnet SDK is picked up immediately
-$env:Path = [System.Environment]::GetEnvironmentVariable("Path", "Machine") + ";" + [System.Environment]::GetEnvironmentVariable("Path", "User")
+# Refresh PATH so newly installed dotnet SDK is picked up immediately without dropping process-level PATH (e.g. GitHub Actions setup-dotnet)
+$extraPaths = @(
+    [System.Environment]::GetEnvironmentVariable("Path", "Machine"),
+    [System.Environment]::GetEnvironmentVariable("Path", "User")
+) | Where-Object { -not [string]::IsNullOrWhiteSpace($_) }
+if ($extraPaths.Count -gt 0) {
+    $env:Path = "$env:Path;" + ($extraPaths -join ";")
+}
 
 if (-not (Get-Command dotnet -ErrorAction SilentlyContinue)) {
     Write-Host ""
@@ -126,6 +132,7 @@ elseif ($Mode -eq "release") {
         "app.manifest",
         "build.ps1",
         "README.md",
+        "LICENSE",
         ".gitignore"
     )
 
