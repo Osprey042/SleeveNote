@@ -41,7 +41,10 @@ public partial class App : System.Windows.Application
                     return;
                 }
             }
-            catch { }
+            catch (Exception ex)
+            {
+                AppLogger.Warn("SingleInstance", $"Failed to signal existing instance: {ex.Message}");
+            }
 
             System.Windows.MessageBox.Show("Sleeve Note 已在后台托盘运行。", "Sleeve Note", MessageBoxButton.OK, MessageBoxImage.Information);
             Shutdown();
@@ -112,7 +115,10 @@ public partial class App : System.Windows.Application
                 AppLogger.OpenLogDirectory();
             }
         }
-        catch { }
+        catch (Exception ex)
+        {
+            AppLogger.Warn("UI", $"Failed to display error dialog: {ex.Message}");
+        }
         finally
         {
             if (!isFatal)
@@ -190,7 +196,10 @@ public partial class App : System.Windows.Application
                 _trayIcon.Visible = false;
                 _trayIcon.Visible = true;
             }
-            catch { }
+            catch (Exception ex)
+            {
+                AppLogger.Warn("Tray", $"RefreshTrayIcon failed: {ex.Message}");
+            }
         });
     }
 
@@ -223,7 +232,10 @@ public partial class App : System.Windows.Application
             };
             listener.Start();
         }
-        catch { }
+        catch (Exception ex)
+        {
+            AppLogger.Warn("SingleInstance", $"Failed to start activation event listener: {ex.Message}");
+        }
     }
 
     private void ShowMainWindow()
@@ -254,7 +266,7 @@ public partial class App : System.Windows.Application
 
     protected override void OnExit(ExitEventArgs e)
     {
-        try { _activateListenerCts?.Cancel(); } catch { }
+        try { _activateListenerCts?.Cancel(); } catch (Exception ex) { AppLogger.Warn("Startup", $"Exit cancel listener error: {ex.Message}"); }
         _activateListenerCts?.Dispose();
         _activateEvent?.Dispose();
         if (_trayIcon != null)
@@ -264,7 +276,7 @@ public partial class App : System.Windows.Application
         }
         if (_ownsMutex)
         {
-            try { _singleInstanceMutex?.ReleaseMutex(); } catch { }
+            try { _singleInstanceMutex?.ReleaseMutex(); } catch (Exception ex) { AppLogger.Warn("Startup", $"Exit release mutex error: {ex.Message}"); }
             _ownsMutex = false;
         }
         _singleInstanceMutex?.Dispose();

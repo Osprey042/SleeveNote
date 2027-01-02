@@ -335,6 +335,18 @@ public sealed partial class CriticAggregatorService : IDisposable
             if (manual.GrammyEntries != null && manual.GrammyEntries.Count > 0)
                 fresh.GrammyEntries = MergeGrammyEntries(manual.GrammyEntries, fresh.GrammyEntries, fresh.MatchedAlbumTitle);
         }
+        if ((manual.GmaWins ?? 0) > 0 || (manual.GmaNominations ?? 0) > 0 || manual.GmaCeremony.HasValue || manual.GmaAlbumOfYearWin || manual.GmaMandarinAlbumWin)
+        {
+            fresh.GmaWins = manual.GmaWins;
+            fresh.GmaNominations = manual.GmaNominations;
+            fresh.GmaCeremony = manual.GmaCeremony ?? fresh.GmaCeremony;
+            fresh.GmaYear = manual.GmaYear ?? fresh.GmaYear;
+            fresh.GmaAlbumOfYearWin = manual.GmaAlbumOfYearWin || fresh.GmaAlbumOfYearWin;
+            fresh.GmaMandarinAlbumWin = manual.GmaMandarinAlbumWin || fresh.GmaMandarinAlbumWin;
+            fresh.GmaBestAlbumNom = manual.GmaBestAlbumNom || fresh.GmaBestAlbumNom || fresh.GmaAlbumOfYearWin || fresh.GmaMandarinAlbumWin;
+            if (manual.GmaEntries != null && manual.GmaEntries.Count > 0)
+                fresh.GmaEntries = manual.GmaEntries;
+        }
         // Only keep manual RS500 if already on the 2023 edition; otherwise let fresh 2023 lookup win
         if (manual.Rs500Rank.HasValue && string.Equals(manual.Rs500Edition, "2023", StringComparison.OrdinalIgnoreCase))
         {
@@ -569,27 +581,56 @@ public sealed partial class CriticAggregatorService : IDisposable
             }
 
             var gma = _offline.FindGma(artist, cand);
-            if (gma != null && critics.GmaEntries.Count == 0 && (critics.GmaNominations ?? 0) == 0)
+            if (gma != null)
             {
-                critics.GmaWins = gma.Wins;
-                critics.GmaNominations = gma.Noms;
-                critics.GmaCeremony = gma.Ceremony > 0 ? gma.Ceremony : null;
-                critics.GmaYear = gma.Year > 0 ? gma.Year : null;
-                critics.GmaAlbumOfYearWin = gma.AlbumOfYearWin;
-                critics.GmaMandarinAlbumWin = gma.MandarinAlbumWin;
-                critics.GmaBestAlbumNom = gma.BestAlbumNom;
-                if (gma.Entries != null && gma.Entries.Count > 0)
+                if (!critics.IsManualOverride)
                 {
-                    critics.GmaEntries = gma.Entries
-                        .Where(e => !string.IsNullOrWhiteSpace(e.Category))
-                        .Select(e => new GmaEntry
+                    if (critics.GmaEntries.Count == 0 && (critics.GmaNominations ?? 0) == 0)
+                    {
+                        critics.GmaWins = gma.Wins;
+                        critics.GmaNominations = gma.Noms;
+                        critics.GmaCeremony = gma.Ceremony > 0 ? gma.Ceremony : null;
+                        critics.GmaYear = gma.Year > 0 ? gma.Year : null;
+                        critics.GmaAlbumOfYearWin = gma.AlbumOfYearWin;
+                        critics.GmaMandarinAlbumWin = gma.MandarinAlbumWin;
+                        critics.GmaBestAlbumNom = gma.BestAlbumNom;
+                        if (gma.Entries != null && gma.Entries.Count > 0)
                         {
-                            Category = e.Category.Trim(),
-                            Work = string.IsNullOrWhiteSpace(e.Work) ? null : e.Work.Trim(),
-                            Recipient = string.IsNullOrWhiteSpace(e.Recipient) ? null : e.Recipient.Trim(),
-                            Won = e.Won
-                        })
-                        .ToList();
+                            critics.GmaEntries = gma.Entries
+                                .Where(e => !string.IsNullOrWhiteSpace(e.Category))
+                                .Select(e => new GmaEntry
+                                {
+                                    Category = e.Category.Trim(),
+                                    Work = string.IsNullOrWhiteSpace(e.Work) ? null : e.Work.Trim(),
+                                    Recipient = string.IsNullOrWhiteSpace(e.Recipient) ? null : e.Recipient.Trim(),
+                                    Won = e.Won
+                                })
+                                .ToList();
+                        }
+                    }
+                }
+                else
+                {
+                    critics.GmaWins ??= gma.Wins;
+                    critics.GmaNominations ??= gma.Noms;
+                    critics.GmaCeremony ??= gma.Ceremony > 0 ? gma.Ceremony : null;
+                    critics.GmaYear ??= gma.Year > 0 ? gma.Year : null;
+                    critics.GmaAlbumOfYearWin = critics.GmaAlbumOfYearWin || gma.AlbumOfYearWin;
+                    critics.GmaMandarinAlbumWin = critics.GmaMandarinAlbumWin || gma.MandarinAlbumWin;
+                    critics.GmaBestAlbumNom = critics.GmaBestAlbumNom || gma.BestAlbumNom;
+                    if (critics.GmaEntries.Count == 0 && gma.Entries != null && gma.Entries.Count > 0)
+                    {
+                        critics.GmaEntries = gma.Entries
+                            .Where(e => !string.IsNullOrWhiteSpace(e.Category))
+                            .Select(e => new GmaEntry
+                            {
+                                Category = e.Category.Trim(),
+                                Work = string.IsNullOrWhiteSpace(e.Work) ? null : e.Work.Trim(),
+                                Recipient = string.IsNullOrWhiteSpace(e.Recipient) ? null : e.Recipient.Trim(),
+                                Won = e.Won
+                            })
+                            .ToList();
+                    }
                 }
             }
 

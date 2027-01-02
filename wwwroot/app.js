@@ -15,7 +15,8 @@
     minCmSalesMillions: 0.5,
     showRymScore: false,
     showCertifiedSalesFallback: false,
-    showGrammyNominations: true
+    showGrammyNominations: true,
+    showGmaNominations: true
   };
 
   function makeVinylCover(c1, c2, c3, initials) {
@@ -397,6 +398,59 @@
           chartDate: '2026-12-10'
         }
       }
+    },
+    {
+      nowPlaying: {
+        isConnected: true,
+        isPlaying: true,
+        status: 'Playing',
+        trackKey: '周杰伦::爱在西元前',
+        albumKey: '周杰伦::范特西',
+        artistKey: '周杰伦',
+        title: '爱在西元前',
+        artist: '周杰伦',
+        album: '范特西',
+        releaseYear: 2001,
+        albumTrackCount: 10,
+        positionSeconds: 92,
+        durationSeconds: 234,
+        artworkDataUrl: makeVinylCover('#b5332a', '#4d1414', '#16090b', 'FTX'),
+        artworkRemoteUrl: null
+      },
+      palette: [[181, 51, 42], [116, 40, 38], [32, 14, 16]],
+      critics: {
+        primaryGenre: 'Mandopop',
+        subgenres: ['R&B', 'Pop', 'Hip-Hop'],
+        gmaWins: 5,
+        gmaNominations: 9,
+        gmaCeremony: 13,
+        gmaYear: 2002,
+        gmaAlbumOfYearWin: true,
+        gmaMandarinAlbumWin: false,
+        gmaBestAlbumNom: true,
+        gmaEntries: [
+          { category: '最佳流行音乐演唱专辑奖', won: true },
+          { category: '最佳专辑制作人奖', won: true },
+          { category: '最佳编曲人奖', work: '双截棍', recipient: '锺兴民', won: true },
+          { category: '最佳作词人奖', work: '威廉古堡', recipient: '方文山', won: true },
+          { category: '最佳作曲人奖', work: '爱在西元前', won: true },
+          { category: '最佳国语男演唱人奖', won: false },
+          { category: '最佳编曲人奖', work: '威廉古堡', recipient: '洪敬尧', won: false },
+          { category: '最佳作词人奖', work: '上海一九四三', recipient: '方文山', won: false },
+          { category: '最佳作词人奖', work: '爱在西元前', recipient: '方文山', won: false }
+        ]
+      },
+      stats: {
+        trackPlayCount: 31,
+        trackListenSeconds: 7250,
+        albumPlayCount: 128,
+        albumListenSeconds: 30400,
+        albumTracksHeard: 10,
+        albumTotalTracks: 10,
+        todayListenSeconds: 1860
+      },
+      albumRating: { score: 9.8, note: '华语流行划时代神专，第13届金曲奖五项大奖横扫' },
+      trackRating: { score: 9.5, note: '古巴比伦汉摩拉比法典，旋律记忆点永恒' }
     }
   ];
 
@@ -444,6 +498,12 @@
   let collapseExitTimer = null;
   let panelEnterTimer = null;
   let panelEnterRaf = null;
+  let shellAnimatingTimer = null;
+  let ambientCanvas = null;
+  let activeBackdropSlot = 'a';
+  let lastBackdropKey = '';
+  let lastAnimatedAlbumKey = '';
+  let lastAnimatedTrackKey = '';
   let swapRaf = null;
   let edgePillTimer = null;
   let activeCollapseSeq = null;
@@ -460,17 +520,38 @@
     }
   }
 
-  function playPanelEnter() {
+  function markShellAnimating(durationMs = 260) {
+    const shell = $('appShell');
+    if (!shell) return;
+    shell.classList.add('is-animating');
+    clearTimeout(shellAnimatingTimer);
+    shellAnimatingTimer = setTimeout(() => {
+      shellAnimatingTimer = null;
+      shell.classList.remove('is-animating');
+    }, durationMs);
+  }
+
+  function armPanelPreEnter() {
     const panel = $('mainPanel');
-    if (!panel) return;
     clearTimeout(panelEnterTimer);
+    clearTimeout(collapseExitTimer);
     if (panelEnterRaf) {
       cancelAnimationFrame(panelEnterRaf);
       panelEnterRaf = null;
     }
-    panel.classList.remove('is-collapsing', 'panel-enter');
+    activeCollapseSeq = null;
+    if (!panel) return;
+    panel.classList.remove('is-collapsing', 'panel-enter-active');
     panel.classList.add('panel-pre-enter');
+  }
 
+  function playPanelEnter() {
+    const panel = $('mainPanel');
+    if (!panel) return;
+    armPanelPreEnter();
+    markShellAnimating(260);
+
+    // Double requestAnimationFrame ensures WebView2 finishes new-size layout & rasterization first
     panelEnterRaf = requestAnimationFrame(() => {
       panelEnterRaf = requestAnimationFrame(() => {
         panelEnterRaf = null;
@@ -479,13 +560,18 @@
           return;
         }
         panel.classList.remove('panel-pre-enter');
-        panel.classList.add('panel-enter');
-        const done = () => {
+        panel.classList.add('panel-enter-active');
+        let finished = false;
+        const done = (e) => {
+          if (e && (e.target !== panel || e.propertyName !== 'transform')) return;
+          if (finished) return;
+          finished = true;
           clearTimeout(panelEnterTimer);
-          panel.classList.remove('panel-enter');
+          panel.removeEventListener('transitionend', done);
+          panel.classList.remove('panel-enter-active');
         };
-        panel.addEventListener('animationend', done, { once: true });
-        panelEnterTimer = setTimeout(done, 210);
+        panel.addEventListener('transitionend', done);
+        panelEnterTimer = setTimeout(() => done(null), 290);
       });
     });
   }
@@ -502,7 +588,7 @@
         pill.classList.remove('pill-enter');
       };
       pill.addEventListener('animationend', done, { once: true });
-      edgePillTimer = setTimeout(done, 190);
+      edgePillTimer = setTimeout(done, 220);
     });
   }
 
@@ -519,7 +605,8 @@
       panelEnterRaf = null;
     }
     activeCollapseSeq = seq;
-    panel.classList.remove('panel-pre-enter', 'panel-enter', 'is-collapsing');
+    markShellAnimating(260);
+    panel.classList.remove('panel-pre-enter', 'panel-enter-active', 'is-collapsing');
     panel.classList.add('is-collapsing');
 
     let finished = false;
@@ -531,7 +618,7 @@
       postHost('collapseReady', { seq });
     };
     panel.addEventListener('animationend', finish, { once: true });
-    collapseExitTimer = setTimeout(finish, 130);
+    collapseExitTimer = setTimeout(finish, 185);
   }
 
   function cancelPanelCollapseExit(notifyHost) {
@@ -544,7 +631,7 @@
     activeCollapseSeq = null;
     const panel = $('mainPanel');
     if (panel) {
-      panel.classList.remove('is-collapsing', 'panel-pre-enter');
+      panel.classList.remove('is-collapsing', 'panel-pre-enter', 'panel-enter-active');
     }
     if (notifyHost && hadPending) {
       postHost('cancelCollapse');
@@ -569,7 +656,7 @@
         el.classList.add('content-swap-in');
         const done = () => el.classList.remove('content-swap-in');
         el.addEventListener('animationend', done, { once: true });
-        setTimeout(done, 190);
+        setTimeout(done, 220);
       });
     });
   }
@@ -591,13 +678,14 @@
 
     if (!innerHtml) {
       if (container.classList.contains('is-open')) {
+        markShellAnimating(260);
         container.classList.remove('is-open');
         const t = setTimeout(() => {
           chartClearTimers.delete(containerId);
           if (!container.classList.contains('is-open')) {
             container.innerHTML = '';
           }
-        }, 200);
+        }, 240);
         chartClearTimers.set(containerId, t);
       } else {
         container.innerHTML = '';
@@ -609,6 +697,7 @@
     if (typeof onMounted === 'function') onMounted();
 
     if (!container.classList.contains('is-open')) {
+      markShellAnimating(260);
       const raf = requestAnimationFrame(() => {
         chartOpenRafs.delete(containerId);
         container.classList.add('is-open');
@@ -625,6 +714,7 @@
       clearTimeout(prevTimer);
       modalCloseTimers.delete(id);
     }
+    markShellAnimating(260);
     el.classList.remove('is-closing', 'hidden');
   }
 
@@ -632,6 +722,7 @@
     const el = $(id);
     if (!el || el.classList.contains('hidden')) return;
     if (el.classList.contains('is-closing')) return;
+    markShellAnimating(260);
     el.classList.add('is-closing');
     let finished = false;
     const finish = () => {
@@ -801,6 +892,46 @@
     }
   }
 
+  function buildAmbientDataUrl(imgEl) {
+    try {
+      if (!ambientCanvas) {
+        ambientCanvas = document.createElement('canvas');
+        ambientCanvas.width = 64;
+        ambientCanvas.height = 64;
+      }
+      const ctx = ambientCanvas.getContext('2d');
+      if (!ctx) return null;
+      ctx.clearRect(0, 0, 64, 64);
+      ctx.filter = 'blur(2px)';
+      ctx.drawImage(imgEl, -4, -4, 72, 72);
+      ctx.filter = 'none';
+      return ambientCanvas.toDataURL('image/jpeg', 0.72);
+    } catch {
+      return null;
+    }
+  }
+
+  function crossfadeBackdrop(bgUrl, key) {
+    if (key === lastBackdropKey) return;
+    lastBackdropKey = key;
+
+    const a = $('artBackdropA');
+    const b = $('artBackdropB');
+    if (!a || !b) return;
+
+    const nextSlot = activeBackdropSlot === 'a' ? 'b' : 'a';
+    const nextEl = nextSlot === 'a' ? a : b;
+    const prevEl = nextSlot === 'a' ? b : a;
+    nextEl.style.backgroundImage = bgUrl ? `url("${bgUrl}")` : '';
+    activeBackdropSlot = nextSlot;
+
+    requestAnimationFrame(() => {
+      if (activeBackdropSlot !== nextSlot) return;
+      nextEl.classList.add('is-active');
+      prevEl.classList.remove('is-active');
+    });
+  }
+
   function extractColorsFromImage(imgEl, srcKey) {
     if (!srcKey || srcKey === lastExtractedCover) return;
     lastExtractedCover = srcKey;
@@ -919,9 +1050,10 @@
     $('demoBanner').classList.toggle('hidden', !demoMode);
 
     if (!connected) {
-      const bd = $('artBackdrop');
-      if (bd) bd.style.backgroundImage = '';
+      crossfadeBackdrop('', '__idle__');
       lastExtractedCover = '';
+      lastAnimatedAlbumKey = '';
+      lastAnimatedTrackKey = '';
       resetAlbumTint();
       return;
     }
@@ -943,8 +1075,6 @@
     updateProgressBar(np.positionSeconds || 0, np.durationSeconds || 0);
 
     const coverSrc = np.artworkDataUrl || np.artworkRemoteUrl || '';
-    const bd = $('artBackdrop');
-    if (bd) bd.style.backgroundImage = coverSrc ? `url("${coverSrc}")` : '';
     const coverImg = $('coverImg');
     if (coverSrc) {
       if (coverImg.dataset.srcKey !== coverSrc) {
@@ -952,6 +1082,8 @@
         coverImg.onload = () => {
           coverImg.classList.remove('hidden');
           $('coverPlaceholder').classList.add('hidden');
+          const ambientUrl = buildAmbientDataUrl(coverImg) || coverSrc;
+          crossfadeBackdrop(ambientUrl, coverSrc);
           if (demoMode && DEMO_ALBUMS[demoIndex].palette) {
             lastExtractedCover = coverSrc;
             applyPalette(DEMO_ALBUMS[demoIndex].palette);
@@ -962,6 +1094,7 @@
         coverImg.onerror = () => {
           coverImg.classList.add('hidden');
           $('coverPlaceholder').classList.remove('hidden');
+          crossfadeBackdrop('', '__none__');
         };
         coverImg.src = coverSrc;
       }
@@ -970,6 +1103,7 @@
       coverImg.removeAttribute('src');
       coverImg.classList.add('hidden');
       $('coverPlaceholder').classList.remove('hidden');
+      crossfadeBackdrop('', '__none__');
       if (demoMode && DEMO_ALBUMS[demoIndex].palette) {
         applyPalette(DEMO_ALBUMS[demoIndex].palette);
       }
@@ -1744,7 +1878,7 @@
 
     const gWins = (c && c.gmaWins) || 0;
     const gNoms = (c && c.gmaNominations) || 0;
-    const pass = gWins > 0 || (th.showGrammyNominations !== false && gNoms > 0);
+    const pass = gWins > 0 || (th.showGmaNominations !== false && gNoms > 0);
     const shouldShow = Boolean(c && (gWins > 0 || gNoms > 0) && (showHiddenCritics || pass));
     if (!shouldShow) {
       panel.innerHTML = '';
@@ -2644,7 +2778,7 @@
     const hasGrammy = Boolean(c && ((c.grammyWins || 0) > 0 || (th.showGrammyNominations !== false && (c.grammyNominations || 0) > 0)));
     renderGrammyCard(c, th);
 
-    const hasGma = Boolean(c && ((c.gmaWins || 0) > 0 || (th.showGrammyNominations !== false && (c.gmaNominations || 0) > 0)));
+    const hasGma = Boolean(c && ((c.gmaWins || 0) > 0 || (th.showGmaNominations !== false && (c.gmaNominations || 0) > 0)));
     renderGmaCard(c, th);
 
     const hasAnything = visibleCriticTiles.length > 0 || visibleCommTiles.length > 0 || singleTiles.length > 0 || hasGrammy || hasGma || decRows.length > 0 || yeRows.length > 0 || honors.length > 0 || hasRs500;
@@ -2723,8 +2857,8 @@
     const timesEl = $('progressTimes');
     if (!fill) return;
     if (dur && dur > 0) {
-      const pct = Math.max(0, Math.min(100, (pos / dur) * 100));
-      fill.style.width = `${pct.toFixed(1)}%`;
+      const ratio = Math.max(0, Math.min(1, pos / dur));
+      fill.style.transform = `scaleX(${ratio.toFixed(4)})`;
       if (timesEl) {
         const rem = Math.max(0, dur - pos);
         $('timeElapsed').textContent = formatTrackTime(pos);
@@ -2732,7 +2866,7 @@
         timesEl.classList.remove('hidden');
       }
     } else {
-      fill.style.width = '0%';
+      fill.style.transform = 'scaleX(0)';
       if (timesEl) timesEl.classList.add('hidden');
     }
   }
@@ -2752,8 +2886,8 @@
     const fillEl = $('albumListenFill');
     if (barEl && fillEl) {
       if (total && total > 0) {
-        const pct = Math.max(0, Math.min(100, (heard / total) * 100));
-        fillEl.style.width = `${pct.toFixed(1)}%`;
+        const ratio = Math.max(0, Math.min(1, heard / total));
+        fillEl.style.transform = `scaleX(${ratio.toFixed(4)})`;
         barEl.classList.remove('hidden');
       } else {
         barEl.classList.add('hidden');
@@ -2920,6 +3054,7 @@
     $('setShowRymScore').checked = Boolean(th.showRymScore);
     $('setShowCertifiedFallback').checked = Boolean(th.showCertifiedSalesFallback);
     $('setShowGrammyNoms').checked = th.showGrammyNominations !== false;
+    $('setShowGmaNoms').checked = th.showGmaNominations !== false;
     $('setShowAlbumGenres').checked = s.showAlbumGenres !== false;
     $('setUseBuiltInUserEstimates').checked = s.useVerifiedUserScoreSnapshot !== false;
     $('setAutoHide').checked = s.autoHideWhenAppleMusicClosed !== false;
@@ -2945,7 +3080,7 @@
     const settingsBtn = $('btnSettings');
     const u = appState.updateInfo || {};
     const status = u.status || 'idle';
-    const curVer = u.currentVersion || (appState.appInfo && appState.appInfo.version) || '1.4.0';
+    const curVer = u.currentVersion || (appState.appInfo && appState.appInfo.version) || '1.4.1';
     const latestLabel = u.latestTag || (u.latestVersion ? `v${u.latestVersion}` : '');
 
     if (settingsBtn) {
@@ -3106,8 +3241,13 @@
     $('edCmPure').value = c.cmPureSales ? (c.cmPureSales / 1000000).toFixed(2) : '';
     $('edGrammyWins').value = c.grammyWins ?? '';
     $('edGrammyNoms').value = c.grammyNominations ?? '';
+    $('edGmaCeremony').value = c.gmaCeremony ?? '';
+    $('edGmaWins').value = c.gmaWins ?? '';
+    $('edGmaNoms').value = c.gmaNominations ?? '';
     $('edP4kBnm').checked = Boolean(c.pitchforkBnm);
     $('edGrammyAoty').checked = Boolean(c.grammyAotyWin);
+    $('edGmaAoty').checked = Boolean(c.gmaAlbumOfYearWin);
+    $('edGmaMandarin').checked = Boolean(c.gmaMandarinAlbumWin);
     openModal('rematchModal');
   }
 
@@ -3171,6 +3311,9 @@
       if (activeCollapseSeq !== null) {
         cancelPanelCollapseExit(true);
         return;
+      }
+      if (appState.dock && appState.dock.isCollapsed) {
+        armPanelPreEnter();
       }
       postHost('toggleCollapse');
     };
@@ -3543,6 +3686,9 @@
     if ($('btnHotBackupDbSettings')) {
       $('btnHotBackupDbSettings').addEventListener('click', () => postHost('hotBackupDatabase'));
     }
+    if ($('btnRestoreDbSettings')) {
+      $('btnRestoreDbSettings').addEventListener('click', () => postHost('restoreDatabase'));
+    }
     if ($('btnOpenLogs')) {
       $('btnOpenLogs').addEventListener('click', () => postHost('openLogsFolder'));
     }
@@ -3589,6 +3735,7 @@
       $('setShowRymScore').checked = DEFAULT_THRESHOLDS.showRymScore;
       $('setShowCertifiedFallback').checked = DEFAULT_THRESHOLDS.showCertifiedSalesFallback;
       $('setShowGrammyNoms').checked = DEFAULT_THRESHOLDS.showGrammyNominations;
+      $('setShowGmaNoms').checked = DEFAULT_THRESHOLDS.showGmaNominations;
     });
     $('btnOpenAotyList').addEventListener('click', () => {
       const val = $('importTargetSelect').value;
@@ -3668,7 +3815,8 @@
           minCmSalesMillions: parseFloat($('thCmMin').value) || 0,
           showRymScore: $('setShowRymScore').checked,
           showCertifiedSalesFallback: $('setShowCertifiedFallback').checked,
-          showGrammyNominations: $('setShowGrammyNoms').checked
+          showGrammyNominations: $('setShowGrammyNoms').checked,
+          showGmaNominations: $('setShowGmaNoms').checked
         }
       };
       appState.settings = updated;
@@ -3730,7 +3878,12 @@
           cmPureSalesMillions: numOrNull('edCmPure', true),
           grammyWins: numOrNull('edGrammyWins', false),
           grammyNominations: numOrNull('edGrammyNoms', false),
-          grammyAotyWin: $('edGrammyAoty').checked
+          grammyAotyWin: $('edGrammyAoty').checked,
+          gmaCeremony: numOrNull('edGmaCeremony', false),
+          gmaWins: numOrNull('edGmaWins', false),
+          gmaNominations: numOrNull('edGmaNoms', false),
+          gmaAlbumOfYearWin: $('edGmaAoty').checked,
+          gmaMandarinAlbumWin: $('edGmaMandarin').checked
         }
       });
       closeModal('rematchModal', syncInteractionHold);
@@ -3744,6 +3897,10 @@
       const msg = event.data;
       if (!msg || !msg.type) return;
 
+      if (msg.type === 'prepareExpand') {
+        armPanelPreEnter();
+        return;
+      }
       if (msg.type === 'prepareCollapse') {
         if (msg.payload && typeof msg.payload.seq === 'number') {
           startPanelCollapseExit(msg.payload.seq);
@@ -3760,13 +3917,20 @@
         const prevTrackKey = appState.nowPlaying && appState.nowPlaying.trackKey;
         const prevCollapsed = wasCollapsedState;
         appState = { ...appState, ...msg.payload };
-        const nextAlbumKey = appState.nowPlaying && appState.nowPlaying.albumKey;
-        const nextTrackKey = appState.nowPlaying && appState.nowPlaying.trackKey;
+        const nextNp = appState.nowPlaying || {};
+        const nextConnected = Boolean(nextNp.isConnected);
+        const nextAlbumKey = nextConnected ? (nextNp.albumKey || '') : '';
+        const nextTrackKey = nextConnected ? (nextNp.trackKey || '') : '';
         const nextCollapsed = Boolean(appState.dock && appState.dock.isCollapsed);
         wasCollapsedState = nextCollapsed;
 
-        const albumSwitched = Boolean(prevAlbumKey && nextAlbumKey && nextAlbumKey !== prevAlbumKey);
-        const trackSwitched = Boolean(prevTrackKey && nextTrackKey && nextTrackKey !== prevTrackKey);
+        const justExpanded = prevCollapsed && !nextCollapsed;
+        if (justExpanded) {
+          armPanelPreEnter();
+        }
+
+        const didAlbumSwap = Boolean(nextAlbumKey && lastAnimatedAlbumKey && nextAlbumKey !== lastAnimatedAlbumKey);
+        const didTrackSwap = Boolean(!didAlbumSwap && nextTrackKey && lastAnimatedTrackKey && nextTrackKey !== lastAnimatedTrackKey);
 
         if (nextAlbumKey && nextAlbumKey !== prevAlbumKey) {
           showHiddenCritics = false;
@@ -3783,32 +3947,36 @@
           activeSingleChart = null;
           activeSingleYearEndChart = null;
         }
-        if (appState.nowPlaying && appState.nowPlaying.isConnected) {
+        if (nextConnected) {
           demoMode = false;
         }
         render();
         renderOverridesStatus();
         renderUpdateStatus();
 
-        const justExpanded = prevCollapsed && !nextCollapsed;
         if (justExpanded) {
-          clearTimeout(collapseExitTimer);
-          activeCollapseSeq = null;
           playPanelEnter();
         } else if (!prevCollapsed && nextCollapsed) {
           clearTimeout(collapseExitTimer);
           activeCollapseSeq = null;
           const panel = $('mainPanel');
-          if (panel) panel.classList.remove('is-collapsing', 'panel-pre-enter');
+          if (panel) panel.classList.remove('is-collapsing', 'panel-pre-enter', 'panel-enter-active');
           playEdgePillEnter();
         }
 
-        if (!nextCollapsed && !justExpanded) {
-          if (albumSwitched) {
-            triggerSectionsSwap([$('criticsCard'), $('commercialCard'), $('grammyCard'), $('gmaCard'), $('singleCard')]);
-          } else if (trackSwitched) {
-            triggerSectionsSwap([$('singleCard')]);
+        if (!nextConnected) {
+          lastAnimatedAlbumKey = '';
+          lastAnimatedTrackKey = '';
+        } else {
+          if (!nextCollapsed && !justExpanded) {
+            if (didAlbumSwap) {
+              triggerSectionsSwap([$('criticsCard'), $('commercialCard'), $('grammyCard'), $('gmaCard'), $('singleCard')]);
+            } else if (didTrackSwap) {
+              triggerSectionsSwap([$('singleCard')]);
+            }
           }
+          if (nextAlbumKey) lastAnimatedAlbumKey = nextAlbumKey;
+          if (nextTrackKey) lastAnimatedTrackKey = nextTrackKey;
         }
       } else if (msg.type === 'statsTick') {
         if (!demoMode && msg.payload && msg.payload.stats) {
@@ -3841,7 +4009,7 @@
       const t = qs.get('theme');
       if (t === 'light' || t === 'dark' || t === 'immersive') appState.settings.theme = t;
       const d = qs.get('demo');
-      if (d === '0' || d === '1' || d === '2') {
+      if (d === '0' || d === '1' || d === '2' || d === '3') {
         demoMode = true;
         demoIndex = parseInt(d, 10);
       }

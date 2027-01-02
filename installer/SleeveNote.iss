@@ -1,5 +1,5 @@
-#ifndef MyAppVersion
-  #define MyAppVersion "1.4.0"
+﻿#ifndef MyAppVersion
+  #define MyAppVersion "1.4.1"
 #endif
 
 [Setup]
@@ -27,11 +27,14 @@ SolidCompression=yes
 WizardStyle=modern
 
 [Languages]
+#if FileExists(CompilerPath + "Languages\ChineseSimplified.isl")
+Name: "chinesesimplified"; MessagesFile: "compiler:Languages\ChineseSimplified.isl"
+#endif
 Name: "english"; MessagesFile: "compiler:Default.isl"
 
 [Tasks]
-Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"; Flags: unchecked
-Name: "autostart"; Description: "Launch Sleeve Note automatically on Windows startup (background tray)"; GroupDescription: "{cm:AdditionalIcons}"; Flags: unchecked
+Name: "desktopicon"; Description: "创建桌面快捷方式 / Create desktop shortcut"; GroupDescription: "{cm:AdditionalIcons}"; Flags: unchecked
+Name: "autostart"; Description: "开机自动在后台托盘启动 Sleeve Note / Launch on Windows startup"; GroupDescription: "{cm:AdditionalIcons}"; Flags: unchecked
 
 [Files]
 Source: "..\dist\*"; DestDir: "{app}"; Excludes: "uninstall.ps1,uninstall.cmd"; Flags: ignoreversion recursesubdirs createallsubdirs
@@ -45,7 +48,7 @@ Name: "{autodesktop}\Sleeve Note"; Filename: "{app}\SleeveNote.exe"; Tasks: desk
 Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: string; ValueName: "SleeveNote"; ValueData: """{app}\SleeveNote.exe"" --startup"; Flags: uninsdeletevalue; Tasks: autostart
 
 [Run]
-Filename: "{app}\SleeveNote.exe"; Description: "{cm:LaunchProgram,Sleeve Note}"; Flags: nowait postinstall skipifsilent
+Filename: "{app}\SleeveNote.exe"; Description: "运行 Sleeve Note / Launch Sleeve Note"; Flags: nowait postinstall skipifsilent
 
 [Code]
 const
@@ -66,9 +69,10 @@ begin
     if DirExists(DataDir) and (not UninstallSilent()) then
     begin
       Answer := MsgBox(
-        'Do you also want to delete your personal listening stats, ratings, notes, and cached overrides?' + #13#10 + #13#10 +
-        'Folder: ' + DataDir + #13#10 + #13#10 +
-        'Choose "No" (recommended) to keep your personal data for future reinstalls.',
+        '是否同时删除个人听歌统计、评分、短评与缓存数据？' + #13#10 +
+        '(Delete personal listening stats, ratings, notes, and cached overrides?)' + #13#10 + #13#10 +
+        '数据目录 / Folder: ' + DataDir + #13#10 + #13#10 +
+        '选择“否 / No”（推荐）可保留个人数据，方便以后重装或升级恢复。',
         mbConfirmation,
         MB_YESNO or MB_DEFBUTTON2_FLAG);
       if Answer = IDYES then

@@ -112,7 +112,7 @@ public sealed class StreamingAndHddService : IDisposable
         }
         catch (Exception ex)
         {
-            System.Diagnostics.Debug.WriteLine($"[StreamingHdd] Failed to load kworb artist index: {ex.Message}");
+            AppLogger.Warn("StreamingHdd", $"Failed to load kworb artist index: {ex.Message}");
         }
     }
 
@@ -163,7 +163,7 @@ public sealed class StreamingAndHddService : IDisposable
         }
         catch (Exception ex)
         {
-            System.Diagnostics.Debug.WriteLine($"[StreamingHdd] Disk cache load skipped: {ex.Message}");
+            AppLogger.Warn("StreamingHdd", $"Disk cache load skipped: {ex.Message}");
         }
     }
 
@@ -196,7 +196,10 @@ public sealed class StreamingAndHddService : IDisposable
                     var json = JsonSerializer.Serialize(payload);
                     File.WriteAllText(_diskCachePath, json);
                 }
-                catch { }
+                catch (Exception ex)
+                {
+                    AppLogger.Warn("StreamingHdd", $"Failed to persist disk cache: {ex.Message}");
+                }
             }
         });
     }
@@ -490,7 +493,10 @@ public sealed class StreamingAndHddService : IDisposable
             }
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
-        catch { }
+        catch (Exception ex)
+        {
+            AppLogger.Warn("StreamingHdd", $"Wikidata Spotify ID lookup failed for '{primary}': {ex.Message}");
+        }
 
         if (!string.IsNullOrWhiteSpace(foundId))
         {
@@ -581,7 +587,10 @@ public sealed class StreamingAndHddService : IDisposable
             }
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
-        catch { }
+        catch (Exception ex)
+        {
+            AppLogger.Warn("StreamingHdd", $"Wikipedia Spotify ID lookup failed for '{primary}': {ex.Message}");
+        }
 
         if (!string.IsNullOrWhiteSpace(foundId))
         {
@@ -663,7 +672,10 @@ public sealed class StreamingAndHddService : IDisposable
             }
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
-        catch { }
+        catch (Exception ex)
+        {
+            AppLogger.Warn("StreamingHdd", $"MusicBrainz Spotify ID lookup failed for '{primary}': {ex.Message}");
+        }
 
         if (!string.IsNullOrWhiteSpace(foundId))
         {

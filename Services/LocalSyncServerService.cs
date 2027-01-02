@@ -61,12 +61,12 @@ public sealed class LocalSyncServerService : IDisposable
                 Port = port;
                 IsRunning = true;
                 _acceptTask = Task.Run(() => AcceptLoopAsync(listener, _cts.Token));
-                Debug.WriteLine($"[LocalSync] Listening on http://127.0.0.1:{Port}");
+                AppLogger.Info("LocalSync", $"Listening on http://127.0.0.1:{Port}");
                 return;
             }
             catch (SocketException ex)
             {
-                Debug.WriteLine($"[LocalSync] Port {port} unavailable: {ex.Message}");
+                AppLogger.Warn("LocalSync", $"Port {port} unavailable: {ex.Message}");
             }
         }
     }
@@ -90,7 +90,7 @@ public sealed class LocalSyncServerService : IDisposable
             }
             catch (Exception ex)
             {
-                Debug.WriteLine($"[LocalSync] Accept error: {ex.Message}");
+                AppLogger.Warn("LocalSync", $"Accept error: {ex.Message}");
             }
         }
     }
@@ -155,7 +155,7 @@ public sealed class LocalSyncServerService : IDisposable
             }
             catch (Exception ex)
             {
-                Debug.WriteLine($"[LocalSync] Request error: {ex.Message}");
+                AppLogger.Warn("LocalSync", $"Request error: {ex.Message}");
             }
         }
     }
@@ -167,8 +167,9 @@ public sealed class LocalSyncServerService : IDisposable
         {
             payload = JsonSerializer.Deserialize<SyncRequest>(jsonBody, JsonOpts);
         }
-        catch
+        catch (Exception ex)
         {
+            AppLogger.Warn("LocalSync", $"Invalid sync JSON payload: {ex.Message}");
             return (400, "Bad Request", JsonSerializer.Serialize(new { ok = false, error = "invalid_json" }));
         }
 
@@ -438,8 +439,8 @@ public sealed class LocalSyncServerService : IDisposable
     public void Dispose()
     {
         IsRunning = false;
-        try { _cts.Cancel(); } catch { }
-        try { _listener?.Stop(); } catch { }
-        try { _cts.Dispose(); } catch { }
+        try { _cts.Cancel(); } catch (Exception ex) { AppLogger.Warn("LocalSync", $"Dispose cancel error: {ex.Message}"); }
+        try { _listener?.Stop(); } catch (Exception ex) { AppLogger.Warn("LocalSync", $"Dispose stop error: {ex.Message}"); }
+        try { _cts.Dispose(); } catch (Exception ex) { AppLogger.Warn("LocalSync", $"Dispose CTS error: {ex.Message}"); }
     }
 }

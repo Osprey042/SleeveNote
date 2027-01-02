@@ -17,7 +17,7 @@ if ([string]::IsNullOrWhiteSpace($OutPath)) {
     $OutPath = Join-Path $scriptDir "..\Data\gma_albums.json"
 }
 
-$UserAgent = "SleeveNote/1.4.0 (https://github.com/Osprey042/SleeveNote; data-sync)"
+$UserAgent = "SleeveNote/1.4.1 (https://github.com/Osprey042/SleeveNote; data-sync)"
 
 # Load Windows native Traditional->Simplified helper as belt-and-suspenders for any residual traditional chars
 Add-Type -TypeDefinition @"
@@ -121,8 +121,13 @@ function Normalize-ArtistName([string]$Raw) {
     $s = $Raw.Trim()
     # Strip trailing ";制作人:..." / "；制作人：..." from summary tables
     $s = [regex]::Replace($s, '\s*[;；]\s*(?:制作人|词|曲|编曲|录音)[：:].*$', '')
-    # Strip band member parenthetical after "/" (e.g. "草东没有派对 / (林耕佑、詹为筑、杨世暄、黄士玮)")
-    $s = [regex]::Replace($s, '\s*/\s*[\(（][^）\)]*[\)）]\s*$', '')
+    # Strip trailing member-list / real-name parentheticals whether preceded by "/" or directly attached
+    # e.g. "落日飞车(罗尊龙、...)" / "顽童MJ116(瘦子E.SO、...)" / "icyball冰球乐团(王、Nelson、...)" / "CJ MiT(谢金融)"
+    for ($i = 0; $i -lt 2; $i++) {
+        $next = [regex]::Replace($s, '^(.{2,}?)\s*(?:/\s*)?[\(（][^\)）]+[\)）]\s*$', '$1')
+        if ($next -eq $s) { break }
+        $s = $next.Trim()
+    }
     # Strip trailing notes like （演唱）, （制作）, etc.
     $s = [regex]::Replace($s, '\s*[（\(][^）\)]*(?:注|粤语|改名|原名|已故|追授|团名|组合)[^）\)]*[）\)]', '')
     $s = [regex]::Replace($s, '^(?:演唱|歌手|演唱者)[：:]\s*', '')

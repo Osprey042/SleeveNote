@@ -234,6 +234,7 @@ public sealed class DisplayThresholds
     public bool ShowRymScore { get; set; } = false;
     public bool ShowCertifiedSalesFallback { get; set; } = false;
     public bool ShowGrammyNominations { get; set; } = true;
+    public bool ShowGmaNominations { get; set; } = true;
 }
 
 public sealed class AppSettings

@@ -592,8 +592,8 @@ public partial class MainWindow : Window
                     if (_dock.IsCollapsed)
                     {
                         CancelPendingCollapse(notifyWeb: false);
+                        PrepareAnimatedExpand();
                         _dock.SetCollapsed(false);
-                        PushFullState();
                     }
                     else
                     {
@@ -700,6 +700,10 @@ public partial class MainWindow : Window
 
                 case "hotBackupDatabase":
                     HandleHotBackupDatabase();
+                    break;
+
+                case "restoreDatabase":
+                    HandleRestoreDatabase();
                     break;
 
                 case "openLogsFolder":
@@ -826,6 +830,21 @@ public partial class MainWindow : Window
             critics.GrammyWins = ReadNullableInt(p, "grammyWins");
             critics.GrammyNominations = ReadNullableInt(p, "grammyNominations");
             critics.GrammyAotyWin = p.TryGetProperty("grammyAotyWin", out var gaoty) && gaoty.ValueKind == JsonValueKind.True;
+            critics.GmaCeremony = ReadNullableInt(p, "gmaCeremony");
+            critics.GmaWins = ReadNullableInt(p, "gmaWins");
+            critics.GmaNominations = ReadNullableInt(p, "gmaNominations");
+            critics.GmaAlbumOfYearWin = p.TryGetProperty("gmaAlbumOfYearWin", out var gmaAoty) && gmaAoty.ValueKind == JsonValueKind.True;
+            critics.GmaMandarinAlbumWin = p.TryGetProperty("gmaMandarinAlbumWin", out var gmaMandarin) && gmaMandarin.ValueKind == JsonValueKind.True;
+            if (critics.GmaCeremony is >= 1 and <= 99)
+            {
+                int cer = critics.GmaCeremony.Value;
+                critics.GmaYear = cer == 1 ? 1990 : cer <= 6 ? 1988 + cer : 1989 + cer;
+            }
+            else if (!critics.GmaCeremony.HasValue && (critics.GmaWins ?? 0) == 0 && (critics.GmaNominations ?? 0) == 0)
+            {
+                critics.GmaYear = null;
+            }
+            critics.GmaBestAlbumNom = critics.GmaBestAlbumNom || critics.GmaAlbumOfYearWin || critics.GmaMandarinAlbumWin;
             var cmEasM = ReadNullableDouble(p, "cmCspcMillions");
             var cmPureM = ReadNullableDouble(p, "cmPureSalesMillions");
             critics.CmCspcTotal = cmEasM is > 0 ? (long)Math.Round(cmEasM.Value * 1_000_000) : null;
@@ -1491,7 +1510,86 @@ public partial class MainWindow : Window
             }
             catch (Exception ex)
             {
+                AppLogger.Error("Database", "Hot backup failed", ex);
                 PostToWeb("toast", new { message = $"热备份数据库失败：{ex.Message}" });
+            }
+        });
+    }
+
+    private void HandleRestoreDatabase()
+    {
+        Dispatcher.BeginInvoke(() =>
+        {
+            string? selectedPath = null;
+            try
+            {
+                _dock.SetModalDialogOpen(true);
+                var backupDir = Path.Combine(_db.DatabaseDirectory, "Backups");
+                var dlg = new Microsoft.Win32.OpenFileDialog
+                {
+                    Title = "选择要恢复的 Sleeve Note 数据库备份",
+                    Filter = "SQLite 数据库备份 (*.db;*.bak)|*.db;*.bak|所有文件 (*.*)|*.*",
+                    InitialDirectory = Directory.Exists(backupDir) ? backupDir : _db.DatabaseDirectory,
+                    CheckFileExists = true
+                };
+
+                if (dlg.ShowDialog(this) != true)
+                {
+                    return;
+                }
+                selectedPath = dlg.FileName;
+
+                var confirm = System.Windows.MessageBox.Show(
+                    $"确定要从以下备份恢复数据库吗？\n\n{selectedPath}\n\n恢复前会自动校验数据库完整性，并将当前 companion.db 备份为 .bak 文件，不会直接覆盖丢失。",
+                    "Sleeve Note - 从备份恢复数据库",
+                    MessageBoxButton.YesNo,
+                    MessageBoxImage.Warning,
+                    MessageBoxResult.No);
+                if (confirm != MessageBoxResult.Yes)
+                {
+                    return;
+                }
+            }
+            catch (Exception ex)
+            {
+                AppLogger.Error("Database", "Failed to open restore dialog", ex);
+                PostToWeb("toast", new { message = $"打开恢复对话框失败：{ex.Message}" });
+                return;
+            }
+            finally
+            {
+                _dock.SetModalDialogOpen(false);
+            }
+
+            if (string.IsNullOrWhiteSpace(selectedPath)) return;
+
+            try
+            {
+                _tracker.Flush();
+                var safetyBak = _db.RestoreDatabaseFromFile(selectedPath);
+
+                _settings = _db.LoadSettings();
+                _dock.Configure(_settings.DockSide, _settings.PanelWidth, _settings.AutoHideWhenAppleMusicClosed);
+                WindowDockService.ApplyDwmTheme(this, _settings.Theme != "light");
+
+                if (_currentState.IsConnected && !string.IsNullOrWhiteSpace(_currentState.AlbumKey))
+                {
+                    var reloaded = _db.GetCachedCritics(_currentState.AlbumKey);
+                    if (reloaded != null)
+                    {
+                        _critics.ApplyOfflineRankings(reloaded, _currentState.Artist, _currentState.Album, reloaded.WikipediaTitle, _settings.UseVerifiedUserScoreSnapshot);
+                        _currentCritics = reloaded;
+                    }
+                }
+
+                PushFullState();
+                PostToWeb("archive", _db.GetArchivePayload());
+                PostToWeb("toast", new { message = $"已从备份恢复（原库已存为 {Path.GetFileName(safetyBak)}）" });
+            }
+            catch (Exception ex)
+            {
+                AppLogger.Error("Database", $"Restore database failed from '{selectedPath}'", ex);
+                PostToWeb("toast", new { message = $"恢复数据库失败：{ex.Message}" });
             }
         });
     }
@@ -1568,6 +1666,14 @@ public partial class MainWindow : Window
         });
     }
 
+    private void PrepareAnimatedExpand()
+    {
+        if (_webReady && _dock.IsCollapsed)
+        {
+            PostToWeb("prepareExpand", new { side = _settings.DockSide });
+        }
+    }
+
     private void RequestAnimatedCollapse(bool fromAutoRetract)
     {
         if (_dock.IsCollapsed)
@@ -1602,7 +1708,7 @@ public partial class MainWindow : Window
         {
             try
             {
-                await Task.Delay(150, cts.Token);
+                await Task.Delay(210, cts.Token);
                 if (!cts.Token.IsCancellationRequested)
                 {
                     _ = Dispatcher.BeginInvoke(() => CommitAnimatedCollapse(seq));
@@ -1645,12 +1751,14 @@ public partial class MainWindow : Window
     public void ShowAndFocusFromTray()
     {
         CancelPendingCollapse(notifyWeb: true);
+        bool wasCollapsed = _dock.IsCollapsed;
         _dock.SetHiddenToTray(false);
         _dock.SetForceVisible(true);
+        if (wasCollapsed) PrepareAnimatedExpand();
         _dock.SetCollapsed(false);
         Show();
         Activate();
-        PushFullState();
+        if (!wasCollapsed) PushFullState();
     }
 
     public void ToggleCollapseFromTray()
@@ -1658,18 +1766,20 @@ public partial class MainWindow : Window
         if (_dock.IsHiddenToTray || !IsVisible)
         {
             CancelPendingCollapse(notifyWeb: true);
+            bool wasCollapsed = _dock.IsCollapsed;
             _dock.SetHiddenToTray(false);
             _dock.SetForceVisible(true);
+            if (wasCollapsed) PrepareAnimatedExpand();
             _dock.SetCollapsed(false);
             Show();
             Activate();
-            PushFullState();
+            if (!wasCollapsed) PushFullState();
         }
         else if (_dock.IsCollapsed)
         {
             CancelPendingCollapse(notifyWeb: false);
+            PrepareAnimatedExpand();
             _dock.SetCollapsed(false);
-            PushFullState();
         }
         else
         {

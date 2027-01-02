@@ -1,9 +1,12 @@
 param(
-    [string]$OutPath = (Join-Path (Split-Path $PSScriptRoot -Parent) 'Data\riaa_albums.json'),
+    [string]$OutPath = '',
     [int]$MaxArtists = 420
 )
 
 $ErrorActionPreference = 'Stop'
+if ([string]::IsNullOrWhiteSpace($OutPath)) {
+    $OutPath = Join-Path (Split-Path $MyInvocation.MyCommand.Path -Parent) '..\Data\riaa_albums.json'
+}
 [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
 
 $dataDir = Join-Path (Split-Path $PSScriptRoot -Parent) 'Data'
@@ -185,9 +188,14 @@ public static class RiaaAlbumScraper
             string certDate = DecodeHtml(tdMatches[5].Groups[1].Value);
 
             if (string.IsNullOrWhiteSpace(artist) || string.IsNullOrWhiteSpace(album)) continue;
-            if (!string.IsNullOrWhiteSpace(format)
-                && format.IndexOf("ALBUM", StringComparison.OrdinalIgnoreCase) < 0
-                && format.IndexOf("EP", StringComparison.OrdinalIgnoreCase) < 0)
+            // Explicitly exclude non-album RIAA badges (DI = Digital Single, SG = Single, VD/MV = Video, MT/RS = Mastertone/Ringtone)
+            if (Regex.IsMatch(h, @"alt=""badge\s+(?:DI|SG|VD|MV|MT|RS)\b", RegexOptions.IgnoreCase))
+            {
+                continue;
+            }
+            if (string.IsNullOrWhiteSpace(format)
+                || (format.IndexOf("ALBUM", StringComparison.OrdinalIgnoreCase) < 0
+                    && format.IndexOf("EP", StringComparison.OrdinalIgnoreCase) < 0))
             {
                 continue;
             }
@@ -226,6 +234,12 @@ public static class RiaaAlbumScraper
             string certUnitStr = DecodeHtml(tdMatches[4].Groups[1].Value);
 
             if (string.IsNullOrWhiteSpace(artist) || string.IsNullOrWhiteSpace(album)) continue;
+            // Top Tallies T1A mixes Standard Albums (badge ST) and Digital Singles (badge DI); keep only ST albums
+            var badgeM = Regex.Match(h, @"alt=""badge\s+([A-Z0-9]+)\b", RegexOptions.IgnoreCase);
+            if (!badgeM.Success || !string.Equals(badgeM.Groups[1].Value, "ST", StringComparison.OrdinalIgnoreCase))
+            {
+                continue;
+            }
             var aw = ParseAward(certUnitStr, "ALBUM", false);
             if (aw.Units <= 0) continue;
 

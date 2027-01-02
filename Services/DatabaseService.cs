@@ -788,6 +788,79 @@ public sealed class DatabaseService
         return targetPath;
     }
 
+    public string RestoreDatabaseFromFile(string sourceBackupPath)
+    {
+        if (string.IsNullOrWhiteSpace(sourceBackupPath) || !File.Exists(sourceBackupPath))
+        {
+            throw new FileNotFoundException("指定的备份数据库文件不存在。", sourceBackupPath);
+        }
+
+        var fullSource = Path.GetFullPath(sourceBackupPath);
+        var fullTarget = Path.GetFullPath(_dbPath);
+        if (string.Equals(fullSource, fullTarget, StringComparison.OrdinalIgnoreCase))
+        {
+            throw new InvalidOperationException("不能从当前正在使用的 companion.db 本身恢复。");
+        }
+
+        // Validate SQLite integrity & required core tables on a read-only non-pooled connection before touching live DB
+        var verifyConnString = new SqliteConnectionStringBuilder
+        {
+            DataSource = fullSource,
+            Mode = SqliteOpenMode.ReadOnly,
+            Pooling = false
+        }.ToString();
+
+        using (var verifyConn = new SqliteConnection(verifyConnString))
+        {
+            verifyConn.Open();
+            using (var checkCmd = verifyConn.CreateCommand())
+            {
+                checkCmd.CommandText = "PRAGMA integrity_check;";
+                var integrityResult = Convert.ToString(checkCmd.ExecuteScalar())?.Trim();
+                if (!string.Equals(integrityResult, "ok", StringComparison.OrdinalIgnoreCase))
+                {
+                    throw new InvalidOperationException($"备份数据库完整性校验失败（{integrityResult ?? "unknown"}）。");
+                }
+            }
+
+            using (var tblCmd = verifyConn.CreateCommand())
+            {
+                tblCmd.CommandText = "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name IN ('track_stats', 'user_ratings');";
+                var foundTables = Convert.ToInt32(tblCmd.ExecuteScalar() ?? 0);
+                if (foundTables < 2)
+                {
+                    throw new InvalidOperationException("所选数据库缺少核心表（track_stats / user_ratings），不是有效的 Sleeve Note 备份。");
+                }
+            }
+
+            verifyConn.Close();
+            SqliteConnection.ClearPool(verifyConn);
+        }
+
+        lock (_lock)
+        {
+            var stamp = DateTime.Now.ToString("yyyyMMddHHmmss");
+            var safetyBackupPath = Path.Combine(DatabaseDirectory, $"companion.db.before-restore-{stamp}.bak");
+            BackupDatabaseToFile(safetyBackupPath);
+
+            SqliteConnection.ClearAllPools();
+
+            foreach (var suffix in new[] { "-wal", "-shm" })
+            {
+                var sidecar = fullTarget + suffix;
+                if (File.Exists(sidecar))
+                {
+                    File.Delete(sidecar);
+                }
+            }
+
+            File.Copy(fullSource, fullTarget, overwrite: true);
+            InitializeSchema();
+            AppLogger.Info("Database", $"Restored database from '{fullSource}' (previous DB saved to '{safetyBackupPath}')");
+            return safetyBackupPath;
+        }
+    }
+
     private static string CsvEscape(string s)
     {
         if (s.Contains(',') || s.Contains('"') || s.Contains('\n') || s.Contains('\r'))

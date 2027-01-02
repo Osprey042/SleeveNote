@@ -564,5 +564,161 @@ Test("OfflineRankingsService FindGma resolves Simplified, Traditional, and Engli
         $"Expected 蔡依林《Pleasure》c=37 aoty=true, got c={jolin?.Ceremony} aoty={jolin?.AlbumOfYearWin}");
 });
 
+// 18. GMA member parenthetical merging regression
+Test("GMA offline dataset merges band member parenthetical splits into single complete records", () =>
+{
+    var gmaPath = Path.Combine(AppContext.BaseDirectory, "Data", "gma_albums.json");
+    Assert(File.Exists(gmaPath), "Data/gma_albums.json missing from output");
+    var rawJson = File.ReadAllText(gmaPath);
+    var doc = System.Text.Json.JsonSerializer.Deserialize<List<GmaOfflineRecord>>(rawJson,
+        new System.Text.Json.JsonSerializerOptions { PropertyNameCaseInsensitive = true }) ?? new();
+
+    var expected = new (string Artist, string Album, int Wins, int Noms)[]
+    {
+        ("落日飞车", "QUIT QUIETLY", 1, 3),
+        ("顽童MJ116", "OGS", 0, 3),
+        ("icyball冰球乐团", "我很抱歉", 1, 2),
+        ("老王乐队", "暮夜徐行", 0, 2),
+        ("凹与山", "Hidden Album", 0, 2),
+        ("漂流出口", "Masonolay i Cepo'", 1, 3),
+        ("CJ MiT", "我说", 0, 4)
+    };
+
+    foreach (var (artist, album, expW, expN) in expected)
+    {
+        var matches = doc.Where(r => r.Album.Equals(album, StringComparison.OrdinalIgnoreCase)).ToList();
+        Assert(matches.Count == 1, $"Expected exactly 1 merged GMA record for '{artist} - {album}', got {matches.Count}");
+        var rec = matches[0];
+        Assert(rec.Wins == expW && rec.Noms == expN && rec.Entries.Count == expN,
+            $"Expected {expW}W/{expN}N for '{artist} - {album}', got {rec.Wins}W/{rec.Noms}N (entries={rec.Entries.Count})");
+        Assert(!rec.Artist.Contains('(') && !rec.Artist.Contains('（'),
+            $"Merged artist should not contain member parenthetical: '{rec.Artist}'");
+
+        var lookup = offline.FindGma(artist, album);
+        Assert(lookup != null && lookup.Wins == expW && lookup.Noms == expN,
+            $"FindGma failed for merged record '{artist} - {album}'");
+    }
+
+    // Traditional & English query against merged Sunset Rollercoaster record
+    var srTrad = offline.FindGma("落日飛車", "QUIT QUIETLY");
+    var srEng = offline.FindGma("Sunset Rollercoaster", "QUIT QUIETLY");
+    Assert(srTrad != null && srEng != null && srTrad.Wins == 1 && srTrad.Noms == 3,
+        "Traditional/English lookup for merged 落日飞车《QUIT QUIETLY》failed");
+});
+
+// 19. RIAA offline dataset excludes singles
+Test("RIAA offline dataset contains genuine albums and excludes single certifications", () =>
+{
+    var leakedSingles = new (string Artist, string Title)[]
+    {
+        ("Bruno Mars", "JUST THE WAY YOU ARE"),
+        ("Drake", "GOD'S PLAN"),
+        ("Mariah Carey", "ALL I WANT FOR CHRISTMAS IS YOU"),
+        ("Eminem", "LOSE YOURSELF"),
+        ("Post Malone", "SUNFLOWER"),
+        ("Post Malone & Swae Lee", "SUNFLOWER (SPIDER-MAN: INTO THE SPIDER-VERSE)")
+    };
+
+    foreach (var (artist, title) in leakedSingles)
+    {
+        Assert(offline.FindRiaaAlbum(artist, title) == null,
+            $"RIAA album dataset must not contain single '{artist} - {title}'");
+    }
+
+    var thriller = offline.FindRiaaAlbum("Michael Jackson", "Thriller");
+    Assert(thriller != null && thriller.Units >= 30_000_000,
+        $"Expected Michael Jackson - Thriller >=30M album cert, got {thriller?.Units}");
+});
+
+// 20. DatabaseService restore from backup validation & safety .bak creation
+Test("DatabaseService RestoreDatabaseFromFile validates integrity, required tables and creates safety .bak", () =>
+{
+    var tempRestoreDir = Path.Combine(AppContext.BaseDirectory, $"_smoke_restore_{Guid.NewGuid():N}");
+    try
+    {
+        var db = new DatabaseService(tempRestoreDir);
+        var stateA = new NowPlayingState
+        {
+            TrackKey = "a::t1",
+            AlbumKey = "a::alb1",
+            ArtistKey = "a",
+            Title = "T1",
+            Artist = "A",
+            Album = "Alb1"
+        };
+        db.AddListeningSeconds(stateA, 111);
+        db.SaveUserRating(new UserRatingEntry { TargetType = "album", TargetKey = "a::alb1", Title = "Alb1", Artist = "A", Album = "Alb1", Score = 9.0, Note = "before" });
+        var backupPath = db.BackupDatabaseToFile();
+
+        // Mutate live DB after backup
+        db.AddListeningSeconds(stateA, 222);
+        db.SaveUserRating(new UserRatingEntry { TargetType = "album", TargetKey = "a::alb1", Title = "Alb1", Artist = "A", Album = "Alb1", Score = 5.0, Note = "after" });
+        Assert(db.GetListeningSnapshot("a::t1", "a::alb1", "a").TrackListenSeconds == 333, "Expected mutated listen seconds=333");
+
+        // Reject corrupt file
+        var badFile = Path.Combine(tempRestoreDir, "corrupt.db");
+        File.WriteAllText(badFile, "not a sqlite db");
+        bool badRejected = false;
+        try { db.RestoreDatabaseFromFile(badFile); } catch { badRejected = true; }
+        Assert(badRejected, "Corrupt non-SQLite file must be rejected");
+        Assert(db.GetListeningSnapshot("a::t1", "a::alb1", "a").TrackListenSeconds == 333, "Failed restore must not modify live DB");
+
+        // Reject valid SQLite DB missing required tables
+        var emptySqlite = Path.Combine(tempRestoreDir, "empty.db");
+        using (var ec = new Microsoft.Data.Sqlite.SqliteConnection($"Data Source={emptySqlite};Pooling=false"))
+        {
+            ec.Open();
+            using var cmd = ec.CreateCommand();
+            cmd.CommandText = "CREATE TABLE unrelated (id INTEGER PRIMARY KEY);";
+            cmd.ExecuteNonQuery();
+            ec.Close();
+        }
+        bool missingTablesRejected = false;
+        try { db.RestoreDatabaseFromFile(emptySqlite); } catch { missingTablesRejected = true; }
+        Assert(missingTablesRejected, "SQLite DB missing core tables must be rejected");
+
+        // Valid restore succeeds & saves safety .bak
+        var safetyBak = db.RestoreDatabaseFromFile(backupPath);
+        Assert(File.Exists(safetyBak) && safetyBak.EndsWith(".bak", StringComparison.OrdinalIgnoreCase),
+            $"Expected safety .bak file created, got '{safetyBak}'");
+        Assert(db.GetListeningSnapshot("a::t1", "a::alb1", "a").TrackListenSeconds == 111,
+            "Restored DB should revert listen seconds to 111");
+        Assert(db.GetUserRating("album", "a::alb1")?.Score == 9.0,
+            "Restored DB should revert album rating to 9.0");
+    }
+    finally
+    {
+        Microsoft.Data.Sqlite.SqliteConnection.ClearAllPools();
+        try { Directory.Delete(tempRestoreDir, recursive: true); } catch { }
+    }
+});
+
+// 21. Manual GMA override preservation
+Test("CriticAggregatorService MergeManualOverrideOntoFresh preserves manual GMA edits", () =>
+{
+    var manual = new AlbumCritics
+    {
+        AlbumKey = "artist::test-gma",
+        GmaCeremony = 36,
+        GmaYear = 2025,
+        GmaWins = 2,
+        GmaNominations = 6,
+        GmaAlbumOfYearWin = true,
+        GmaMandarinAlbumWin = true,
+        IsManualOverride = true
+    };
+    var fresh = new AlbumCritics
+    {
+        AlbumKey = "artist::test-gma",
+        GmaWins = 0,
+        GmaNominations = 0
+    };
+    CriticAggregatorService.MergeManualOverrideOntoFresh(manual, fresh);
+    Assert(fresh.GmaCeremony == 36 && fresh.GmaYear == 2025 && fresh.GmaWins == 2 && fresh.GmaNominations == 6,
+        $"Manual GMA counts/ceremony lost: c={fresh.GmaCeremony} y={fresh.GmaYear} w={fresh.GmaWins} n={fresh.GmaNominations}");
+    Assert(fresh.GmaAlbumOfYearWin && fresh.GmaMandarinAlbumWin && fresh.GmaBestAlbumNom,
+        "Manual GMA win flags should be preserved");
+});
+
 Console.WriteLine($"SmokeTests summary: {passed} passed, {failed} failed.");
 return failed == 0 ? 0 : 1;

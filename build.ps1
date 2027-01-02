@@ -131,7 +131,7 @@ elseif ($Mode -eq "release") {
     New-Item -ItemType Directory -Force -Path $stageDir | Out-Null
 
     # Explicit allowlist so stray host/cache folders (Microsoft/, NuGet/, .preview/, *.zip) never leak into Source.zip
-    $allowDirs = @("Assets", "installer", "Models", "Services", "Data", "wwwroot", "scripts", "tests")
+    $allowDirs = @(".github", "Assets", "installer", "Models", "Services", "Data", "wwwroot", "scripts", "tests")
     $allowRootFiles = @(
         "AppleMusicCompanion.csproj",
         "App.xaml",

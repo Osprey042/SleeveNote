@@ -48,12 +48,13 @@ public sealed partial class SmtcService : IDisposable
             _manager = await GlobalSystemMediaTransportControlsSessionManager.RequestAsync();
             _manager.SessionsChanged += OnSessionsChanged;
             _manager.CurrentSessionChanged += OnCurrentSessionChanged;
+            AppLogger.Info("SMTC", "Session manager initialized.");
             await BindSupportedSessionAsync();
             StartWindowFallbackPolling();
         }
         catch (Exception ex)
         {
-            System.Diagnostics.Debug.WriteLine($"[SMTC] Failed to initialize: {ex.Message}");
+            AppLogger.Warn("SMTC", $"Failed to initialize SMTC session manager: {ex.Message}");
             EmitDisconnected();
             StartWindowFallbackPolling();
         }
@@ -91,7 +92,10 @@ public sealed partial class SmtcService : IDisposable
                 await _activeSession.TryTogglePlayPauseAsync();
             }
         }
-        catch { }
+        catch (Exception ex)
+        {
+            AppLogger.Warn("SMTC", $"TogglePlayPause failed: {ex.Message}");
+        }
     }
 
     public async Task NextTrackAsync()
@@ -108,7 +112,10 @@ public sealed partial class SmtcService : IDisposable
                 await _activeSession.TrySkipNextAsync();
             }
         }
-        catch { }
+        catch (Exception ex)
+        {
+            AppLogger.Warn("SMTC", $"NextTrack failed: {ex.Message}");
+        }
     }
 
     public async Task PreviousTrackAsync()
@@ -125,7 +132,10 @@ public sealed partial class SmtcService : IDisposable
                 await _activeSession.TrySkipPreviousAsync();
             }
         }
-        catch { }
+        catch (Exception ex)
+        {
+            AppLogger.Warn("SMTC", $"PreviousTrack failed: {ex.Message}");
+        }
     }
 
     private void OnSessionsChanged(GlobalSystemMediaTransportControlsSessionManager sender, SessionsChangedEventArgs args)
@@ -197,12 +207,13 @@ public sealed partial class SmtcService : IDisposable
                 {
                     _activeSession.MediaPropertiesChanged += OnMediaPropertiesChanged;
                     _activeSession.TimelinePropertiesChanged += OnTimelinePropertiesChanged;
+                    AppLogger.Info("SMTC", $"Bound active session: {_activeSession.SourceAppUserModelId}");
                 }
             }
         }
         catch (Exception ex)
         {
-            System.Diagnostics.Debug.WriteLine($"[SMTC] Bind session error: {ex.Message}");
+            AppLogger.Warn("SMTC", $"Bind session error: {ex.Message}");
         }
         finally
         {
@@ -278,7 +289,10 @@ public sealed partial class SmtcService : IDisposable
             session.MediaPropertiesChanged -= OnMediaPropertiesChanged;
             session.TimelinePropertiesChanged -= OnTimelinePropertiesChanged;
         }
-        catch { }
+        catch (Exception ex)
+        {
+            AppLogger.Warn("SMTC", $"DetachActiveSession error: {ex.Message}");
+        }
     }
 
     private void OnMediaPropertiesChanged(GlobalSystemMediaTransportControlsSession sender, MediaPropertiesChangedEventArgs args)
@@ -314,7 +328,10 @@ public sealed partial class SmtcService : IDisposable
             if (dur > 0) CurrentState.DurationSeconds = dur;
             TimelineUpdated?.Invoke(pos, dur);
         }
-        catch { }
+        catch (Exception ex)
+        {
+            AppLogger.Warn("SMTC", $"Timeline update error: {ex.Message}");
+        }
     }
 
     private async Task ReadSessionStateAsync(GlobalSystemMediaTransportControlsSession session, bool forceEmit)
@@ -485,7 +502,7 @@ public sealed partial class SmtcService : IDisposable
         }
         catch (Exception ex)
         {
-            System.Diagnostics.Debug.WriteLine($"[SMTC] Read state error: {ex.Message}");
+            AppLogger.Warn("SMTC", $"Read state error: {ex.Message}");
         }
         finally
         {
@@ -530,7 +547,10 @@ public sealed partial class SmtcService : IDisposable
                 {
                     return;
                 }
-                catch { }
+                catch (Exception ex)
+                {
+                    AppLogger.Warn("SMTC", $"Thumbnail retry error: {ex.Message}");
+                }
             }
         }, cts.Token);
     }
@@ -677,7 +697,10 @@ public sealed partial class SmtcService : IDisposable
             {
                 PollWindowFallback();
             }
-            catch { }
+            catch (Exception ex)
+            {
+                AppLogger.Warn("SMTC", $"Window fallback poll error: {ex.Message}");
+            }
         }, null, TimeSpan.FromMilliseconds(400), TimeSpan.FromMilliseconds(1200));
     }
 
@@ -853,7 +876,10 @@ public sealed partial class SmtcService : IDisposable
                 return true;
             }, IntPtr.Zero);
         }
-        catch { }
+        catch (Exception ex)
+        {
+            AppLogger.Warn("SMTC", $"Window enumeration error during fallback: {ex.Message}");
+        }
 
         if (candidates.Count == 0) return false;
 
@@ -1071,7 +1097,10 @@ public sealed partial class SmtcService : IDisposable
                 _manager.SessionsChanged -= OnSessionsChanged;
                 _manager.CurrentSessionChanged -= OnCurrentSessionChanged;
             }
-            catch { }
+            catch (Exception ex)
+            {
+                AppLogger.Warn("SMTC", $"Dispose session manager detach error: {ex.Message}");
+            }
         }
         _syncLock.Dispose();
     }

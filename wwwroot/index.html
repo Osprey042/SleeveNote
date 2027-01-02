@@ -10,7 +10,8 @@
   <!-- Ambient liquid color backdrop -->
   <div class="shell" id="appShell">
     <div class="ambient-bg" aria-hidden="true">
-      <div class="art-backdrop" id="artBackdrop"></div>
+      <div class="art-backdrop art-backdrop-a is-active" id="artBackdropA"></div>
+      <div class="art-backdrop art-backdrop-b" id="artBackdropB"></div>
       <div class="backdrop-fade"></div>
       <div class="acrylic-grain"></div>
     </div>
@@ -441,9 +442,10 @@
           <div class="setting-group">
             <label class="setting-label">本地数据库热备份</label>
             <div class="sync-card">
-              <div class="sync-desc">使用 SQLite 在线热备份接口，运行中无锁导出完整 companion.db（含听歌统计、个人评分与乐评缓存）。</div>
+              <div class="sync-desc">使用 SQLite 在线热备份接口，运行中无锁导出完整 companion.db（含听歌统计、个人评分与乐评缓存）。恢复前自动校验完整性并生成 .bak 安全备份。</div>
               <div class="import-actions">
                 <button class="pill-btn subtle" id="btnHotBackupDbSettings" type="button">热备份数据库</button>
+                <button class="pill-btn subtle" id="btnRestoreDbSettings" type="button">从备份恢复</button>
               </div>
             </div>
           </div>
@@ -480,6 +482,10 @@
             <label class="checkbox-row">
               <span class="toggle-text">格莱美仅提名（未获奖）时也标注显示</span>
               <input type="checkbox" class="ios-switch" id="setShowGrammyNoms" />
+            </label>
+            <label class="checkbox-row">
+              <span class="toggle-text">金曲奖仅入围（未获奖）时也标注显示</span>
+              <input type="checkbox" class="ios-switch" id="setShowGmaNoms" />
             </label>
             <label class="checkbox-row">
               <span class="toggle-text">启用内置 RYM / AOTY 开源评分库（万张精选历史快照）</span>
@@ -543,6 +549,9 @@
               <div class="th-row"><span>CM 实销 (百万 Pure)</span><input type="number" id="edCmPure" min="0" max="200" step="0.01" /></div>
               <div class="th-row"><span>格莱美获奖数</span><input type="number" id="edGrammyWins" min="0" max="20" /></div>
               <div class="th-row"><span>格莱美提名数</span><input type="number" id="edGrammyNoms" min="0" max="30" /></div>
+              <div class="th-row"><span>金曲奖届次</span><input type="number" id="edGmaCeremony" min="1" max="99" placeholder="如 13" /></div>
+              <div class="th-row"><span>金曲奖获奖数</span><input type="number" id="edGmaWins" min="0" max="20" /></div>
+              <div class="th-row"><span>金曲奖入围数</span><input type="number" id="edGmaNoms" min="0" max="30" /></div>
             </div>
             <div class="toggle-group" style="margin-top:8px;">
               <label class="checkbox-row">
@@ -552,6 +561,14 @@
               <label class="checkbox-row">
                 <span class="toggle-text">格莱美年度专辑 (Album of the Year 获奖)</span>
                 <input type="checkbox" class="ios-switch" id="edGrammyAoty" />
+              </label>
+              <label class="checkbox-row">
+                <span class="toggle-text">金曲奖年度专辑 (获奖)</span>
+                <input type="checkbox" class="ios-switch" id="edGmaAoty" />
+              </label>
+              <label class="checkbox-row">
+                <span class="toggle-text">金曲奖最佳华语专辑 (获奖)</span>
+                <input type="checkbox" class="ios-switch" id="edGmaMandarin" />
               </label>
             </div>
           </div>
