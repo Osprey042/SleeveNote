@@ -225,12 +225,25 @@ public sealed class StreamingAndHddService : IDisposable
 
     public string? FindArtistIdOffline(string artist)
     {
-        var primary = MetadataCleaner.ExtractPrimaryArtist(artist);
-        var norm = MetadataCleaner.NormalizeForMatch(primary);
-        if (string.IsNullOrEmpty(norm)) return null;
-        if (_artistIdByNorm.TryGetValue(norm, out var id)) return id;
-        var compact = norm.Replace(" ", "");
-        if (!string.IsNullOrEmpty(compact) && _artistIdByCompact.TryGetValue(compact, out var cid)) return cid;
+        bool TryOne(string candidate, out string? found)
+        {
+            var primary = MetadataCleaner.ExtractPrimaryArtist(candidate);
+            var norm = MetadataCleaner.NormalizeForMatch(primary);
+            if (!string.IsNullOrEmpty(norm))
+            {
+                if (_artistIdByNorm.TryGetValue(norm, out found)) return true;
+                var compact = norm.Replace(" ", "");
+                if (!string.IsNullOrEmpty(compact) && _artistIdByCompact.TryGetValue(compact, out found)) return true;
+            }
+            found = null;
+            return false;
+        }
+
+        if (TryOne(artist, out var direct)) return direct;
+        foreach (var alias in OfflineRankingsService.GetGlobalArtistAliasFallbacks(artist))
+        {
+            if (TryOne(alias, out var hit)) return hit;
+        }
         return null;
     }
 
@@ -239,10 +252,11 @@ public sealed class StreamingAndHddService : IDisposable
     /// </summary>
     public LiveCommercialMetrics? TryLookupCached(string artist, string album, string track, string? wikiTitle = null, string? knownSpotifyTrackId = null)
     {
+        var globalArtist = OfflineRankingsService.ResolvePreferredGlobalArtistName(artist);
         var artistId = FindArtistIdOffline(artist);
         if (artistId == null)
         {
-            var normArtist = MetadataCleaner.NormalizeForMatch(MetadataCleaner.ExtractPrimaryArtist(artist));
+            var normArtist = MetadataCleaner.NormalizeForMatch(MetadataCleaner.ExtractPrimaryArtist(globalArtist));
             if (_extArtistIdCache.TryGetValue(normArtist, out var hit) && hit.ExpiresAt > DateTimeOffset.UtcNow)
                 artistId = hit.ArtistId;
         }
@@ -260,11 +274,11 @@ public sealed class StreamingAndHddService : IDisposable
         var hc = _hddCache;
         if (hc != null && DateTimeOffset.UtcNow - hc.FetchedAt < HddTtl)
         {
-            hddW = FindHddWeekly(hc.Weekly, artist, album, wikiTitle);
-            hddY = FindHddYtd(hc.Ytd, artist, album, wikiTitle);
+            hddW = FindHddWeekly(hc.Weekly, globalArtist, album, wikiTitle);
+            hddY = FindHddYtd(hc.Ytd, globalArtist, album, wikiTitle);
         }
 
-        var trackKey = MetadataCleaner.BuildTrackKey(artist, track);
+        var trackKey = MetadataCleaner.BuildTrackKey(globalArtist, track);
         UkSinglesChartRun? ukRun = null;
         if (!string.IsNullOrWhiteSpace(trackKey)
             && _ukSinglesCache.TryGetValue(trackKey, out var ukHit)
@@ -299,7 +313,8 @@ public sealed class StreamingAndHddService : IDisposable
     public bool HasCachedTrackCharts(string artist, string track, string? knownSpotifyTrackId = null)
     {
         var now = DateTimeOffset.UtcNow;
-        var trackKey = MetadataCleaner.BuildTrackKey(artist, track);
+        var globalArtist = OfflineRankingsService.ResolvePreferredGlobalArtistName(artist);
+        var trackKey = MetadataCleaner.BuildTrackKey(globalArtist, track);
         bool ukCached = string.IsNullOrWhiteSpace(track)
             || (_ukSinglesCache.TryGetValue(trackKey, out var uk) && uk.ExpiresAt > now);
         bool sdCached = string.IsNullOrWhiteSpace(knownSpotifyTrackId)
@@ -317,10 +332,11 @@ public sealed class StreamingAndHddService : IDisposable
     {
         if (string.IsNullOrWhiteSpace(artist)) return null;
 
+        var globalArtist = OfflineRankingsService.ResolvePreferredGlobalArtistName(artist);
         var kworbTask = FetchSpotifySafeAsync(artist, album, track, wikiTitle, ct);
         var hddTask = EnsureHddChartsSafeAsync(ct);
         var ukTask = !string.IsNullOrWhiteSpace(track)
-            ? FetchUkSinglesSafeAsync(artist, track, ct)
+            ? FetchUkSinglesSafeAsync(globalArtist, track, ct)
             : Task.FromResult<UkSinglesChartRun?>(null);
         var knownDailyTask = !string.IsNullOrWhiteSpace(knownSpotifyTrackId)
             ? FetchSpotifyDailyRunSafeAsync(knownSpotifyTrackId, ct)
@@ -340,8 +356,8 @@ public sealed class StreamingAndHddService : IDisposable
             spoDailyRun = await FetchSpotifyDailyRunSafeAsync(spotify.TrackId, ct);
         }
 
-        HddWeeklyMetrics? hddW = hdd != null ? FindHddWeekly(hdd.Weekly, artist, album, wikiTitle) : null;
-        HddYtdMetrics? hddY = hdd != null ? FindHddYtd(hdd.Ytd, artist, album, wikiTitle) : null;
+        HddWeeklyMetrics? hddW = hdd != null ? FindHddWeekly(hdd.Weekly, globalArtist, album, wikiTitle) : null;
+        HddYtdMetrics? hddY = hdd != null ? FindHddYtd(hdd.Ytd, globalArtist, album, wikiTitle) : null;
 
         if (spotify == null && hddW == null && hddY == null && ukRun == null && spoDailyRun == null) return null;
 
@@ -373,10 +389,11 @@ public sealed class StreamingAndHddService : IDisposable
     {
         try
         {
+            var globalArtist = OfflineRankingsService.ResolvePreferredGlobalArtistName(artist);
             var artistId = FindArtistIdOffline(artist)
-                ?? await ResolveSpotifyArtistIdViaWikidataAsync(artist, ct)
-                ?? await ResolveSpotifyArtistIdViaWikipediaAsync(artist, ct)
-                ?? await ResolveSpotifyArtistIdViaMusicBrainzAsync(artist, ct);
+                ?? await ResolveSpotifyArtistIdViaWikidataAsync(globalArtist, ct)
+                ?? await ResolveSpotifyArtistIdViaWikipediaAsync(globalArtist, ct)
+                ?? await ResolveSpotifyArtistIdViaMusicBrainzAsync(globalArtist, ct);
             if (string.IsNullOrWhiteSpace(artistId)) return null;
 
             if (!_kworbCache.TryGetValue(artistId, out var cached) || DateTimeOffset.UtcNow - cached.FetchedAt >= KworbTtl)

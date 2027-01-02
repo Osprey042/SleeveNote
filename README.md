@@ -54,7 +54,7 @@
 
 ### 5. 个人听歌统计、0.1 精度评分与档案备份
 - 个人数据统一存放在 `%LocalAppData%\AppleMusicCompanion\`（升级覆盖程序本体不会丢失数据）：
-  - `companion.db`：单曲/专辑/艺人播放次数、聆听时长、0.1 精度 10 分制评分与短评、乐评缓存（schema `v28`，Taylor Swift 等重录专辑/单曲与原版严格隔离）。
+  - `companion.db`：单曲/专辑/艺人播放次数、聆听时长、0.1 精度 10 分制评分与短评、乐评缓存（schema `v29`，Taylor Swift 等重录专辑/单曲与原版严格隔离）。
   - `aoty_overrides.json`：油猴同步与手动导入的 RYM / AOTY / ChartMasters 覆盖数据（优先级高于内置库）。
   - `live_metrics_cache.json`：Kworb / OCC / HDD 等实时榜单磁盘缓存（`v3`）。
   - `logs\app-YYYYMMDD.log`：按天滚动的运行诊断日志（保留 7 天，可在设置页或托盘右键菜单一键打开）。
@@ -65,16 +65,16 @@
 ## 安装与使用
 
 ### 方式一：Windows 安装包（推荐，支持控制面板卸载）
-从 [GitHub Releases](https://github.com/Osprey042/SleeveNote/releases) 下载 **`SleeveNote_v1.5.1_Setup_win-x64.exe`** 双击安装即可。
+从 [GitHub Releases](https://github.com/Osprey042/SleeveNote/releases) 下载 **`SleeveNote_v1.5.2_Setup_win-x64.exe`** 双击安装即可。
 - 基于 Inno Setup 6 构建，**免管理员权限**默认安装到当前用户目录，支持开始菜单、“应用和功能”标准卸载与覆盖升级。
 - 安装向导提供可选的**桌面快捷方式**与**开机自动启动**（静默驻留托盘）；卸载时自动清理开机自启项，并弹窗询问是否保留 `%LocalAppData%\AppleMusicCompanion\` 中的个人听歌数据与评分（默认保留）。
 - 若系统缺少 Microsoft Edge WebView2 Runtime，启动时会自动弹出中文引导并可一键前往微软官网下载。
 
 ### 方式二：便携免安装压缩包（解压即用）
-从 [GitHub Releases](https://github.com/Osprey042/SleeveNote/releases) 或 `release\` 目录获取 **`SleeveNote_v1.5.1_win-x64-standalone.zip`**，解压到独立文件夹后双击 **`SleeveNote.exe`** 即可运行。
+从 [GitHub Releases](https://github.com/Osprey042/SleeveNote/releases) 或 `release\` 目录获取 **`SleeveNote_v1.5.2_win-x64-standalone.zip`**，解压到独立文件夹后双击 **`SleeveNote.exe`** 即可运行。
 - 已内置完整的 **.NET 8 Desktop Runtime**（`--self-contained true`），Windows 10 / 11 64 位系统开箱即用，无需额外安装 .NET 框架。
 - 包内自带 **`uninstall.cmd`**（调用 `uninstall.ps1`）一键卸载清理工具：可结束运行进程、清理开机自启注册表项，并交互询问是否保留个人听歌数据（默认保留）。
-- 若已安装 .NET 8 Desktop Runtime，也可选用体积更小的框架依赖版 `release\SleeveNote_v1.5.1_win-x64.zip`。
+- 若已安装 .NET 8 Desktop Runtime，也可选用体积更小的框架依赖版 `release\SleeveNote_v1.5.2_win-x64.zip`。
 
 > **公开 Beta 说明**：当前版本尚未进行商业代码签名。下载运行可能触发 Windows SmartScreen 未知发布者提示，可通过随附的 `release\SHA256SUMS.txt` 核对安装包、压缩包与 `SleeveNote.exe` 哈希后选择“仍要运行”。
 

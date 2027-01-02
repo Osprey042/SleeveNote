@@ -1995,19 +1995,145 @@ public sealed class OfflineRankingsService
         }
     }
 
+    private static bool IsPureLatinArtistAlias(string s)
+    {
+        if (string.IsNullOrWhiteSpace(s)) return false;
+        bool hasLatin = false;
+        foreach (var ch in s)
+        {
+            if ((ch >= 'A' && ch <= 'Z') || (ch >= 'a' && ch <= 'z')) hasLatin = true;
+            if ((ch >= '\u3040' && ch <= '\u30FF') || (ch >= '\u3400' && ch <= '\u9FFF')
+                || (ch >= '\uAC00' && ch <= '\uD7A3') || (ch >= '\u1100' && ch <= '\u11FF') || (ch >= '\u3130' && ch <= '\u318F'))
+                return false;
+        }
+        return hasLatin;
+    }
+
+    private static bool HasEastAsianScript(string? s)
+    {
+        if (string.IsNullOrEmpty(s)) return false;
+        foreach (var ch in s)
+        {
+            if ((ch >= '\u3040' && ch <= '\u30FF') || (ch >= '\u3400' && ch <= '\u9FFF')
+                || (ch >= '\uAC00' && ch <= '\uD7A3') || (ch >= '\u1100' && ch <= '\u11FF') || (ch >= '\u3130' && ch <= '\u318F'))
+                return true;
+        }
+        return false;
+    }
+
+    /// <summary>
+    /// Returns curated cross-language alias fallbacks (ASCII/Latin canonical names prioritized first)
+    /// when an artist name matches an East Asian / Mandopop alias group (e.g. "防弹少年团" -> "BTS", "방탄소년단").
+    /// Returns empty immediately for Western artists not present in those alias maps.
+    /// </summary>
+    public static IEnumerable<string> GetGlobalArtistAliasFallbacks(string? rawArtist)
+    {
+        if (string.IsNullOrWhiteSpace(rawArtist)) return Array.Empty<string>();
+        var primary = MetadataCleaner.ExtractPrimaryArtist(FoldFullWidth(rawArtist)).Trim();
+        if (string.IsNullOrWhiteSpace(primary)) return Array.Empty<string>();
+
+        var keys = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var form in new[] { primary, ToSimplifiedChinese(primary), NormalizeJapaneseKanjiToSimplified(primary) })
+        {
+            var n = NormalizeEastAsianForMatch(form);
+            if (!string.IsNullOrEmpty(n))
+            {
+                keys.Add(n);
+                keys.Add(n.Replace(" ", ""));
+            }
+        }
+
+        var collected = new List<string>();
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { rawArtist.Trim(), primary };
+
+        void CollectFrom(Dictionary<string, string[]> map)
+        {
+            foreach (var k in keys)
+            {
+                if (map.TryGetValue(k, out var grp))
+                {
+                    foreach (var alias in grp)
+                    {
+                        var trimmed = alias?.Trim();
+                        if (!string.IsNullOrWhiteSpace(trimmed) && seen.Add(trimmed))
+                            collected.Add(trimmed);
+                    }
+                }
+            }
+        }
+
+        CollectFrom(EastAsianAliasMap);
+        CollectFrom(MandopopAliasMap);
+        if (collected.Count == 0) return Array.Empty<string>();
+
+        // Prioritize pure-Latin canonical names first (e.g. "BTS" before "방탄소년단")
+        return collected.OrderBy(a => IsPureLatinArtistAlias(a) ? 0 : 1).ToList();
+    }
+
+    /// <summary>
+    /// Resolves localized CJK/Hangul/Kana artist names to their canonical Latin name when known
+    /// (e.g. "防弹少年团" -> "BTS", "뉴진스" -> "NewJeans", "宇多田光" -> "Hikaru Utada").
+    /// Leaves Latin/Western artist names untouched.
+    /// </summary>
+    public static string ResolvePreferredGlobalArtistName(string? rawArtist)
+    {
+        if (string.IsNullOrWhiteSpace(rawArtist) || !HasEastAsianScript(rawArtist))
+            return rawArtist ?? string.Empty;
+
+        foreach (var alias in GetGlobalArtistAliasFallbacks(rawArtist))
+        {
+            if (IsPureLatinArtistAlias(alias))
+                return alias;
+        }
+        return rawArtist;
+    }
+
+    private static T? FindAcrossArtistAliases<T>(IndexedCatalog<T> catalog, string artist, string work) where T : class
+    {
+        if (string.IsNullOrWhiteSpace(work)) return null;
+        var hit = catalog.Find(artist, work);
+        if (hit != null) return hit;
+
+        foreach (var alias in GetGlobalArtistAliasFallbacks(artist))
+        {
+            hit = catalog.Find(alias, work);
+            if (hit != null) return hit;
+        }
+        return null;
+    }
+
+    private static List<T> FindAllAcrossArtistAliases<T>(IndexedCatalog<T> catalog, string artist, string work) where T : class
+    {
+        var results = new List<T>();
+        if (string.IsNullOrWhiteSpace(work)) return results;
+
+        foreach (var m in catalog.FindAll(artist, work))
+        {
+            if (!results.Contains(m)) results.Add(m);
+        }
+        foreach (var alias in GetGlobalArtistAliasFallbacks(artist))
+        {
+            foreach (var m in catalog.FindAll(alias, work))
+            {
+                if (!results.Contains(m)) results.Add(m);
+            }
+        }
+        return results;
+    }
+
     public Rs500Entry? FindRs500(string artist, string album)
     {
-        lock (_lock) return _rs500.Find(artist, album);
+        lock (_lock) return FindAcrossArtistAliases(_rs500, artist, album);
     }
 
     public YearEndOfflineRecord? FindYearEnd(string artist, string album)
     {
-        lock (_lock) return _yearEnd.Find(artist, album);
+        lock (_lock) return FindAcrossArtistAliases(_yearEnd, artist, album);
     }
 
     public DecadeRankRecord? FindCustomYearEnd(string artist, string album)
     {
-        lock (_lock) return _customYearEnd.Find(artist, album);
+        lock (_lock) return FindAcrossArtistAliases(_customYearEnd, artist, album);
     }
 
     public bool HasCustomYearEndForYear(int year)
@@ -2019,7 +2145,7 @@ public sealed class OfflineRankingsService
     {
         lock (_lock)
         {
-            var hit = _aotyYearEnd.Find(artist, album);
+            var hit = FindAcrossArtistAliases(_aotyYearEnd, artist, album);
             if (hit != null) return hit;
 
             // Artist alias fallbacks
@@ -2060,24 +2186,24 @@ public sealed class OfflineRankingsService
             var catalog = _custom2010s.Count > 0 ? _custom2010s : _aoty2010s;
             if (album?.Trim() == "★")
             {
-                var hit = catalog.Find(artist, "Blackstar");
+                var hit = FindAcrossArtistAliases(catalog, artist, "Blackstar");
                 if (hit != null) return hit;
             }
-            return catalog.Find(artist, album ?? string.Empty);
+            return FindAcrossArtistAliases(catalog, artist, album ?? string.Empty);
         }
     }
 
     public DecadeRankRecord? FindMtc2000s(string artist, string album)
     {
-        lock (_lock) return _mtc2000s.Find(artist, album);
+        lock (_lock) return FindAcrossArtistAliases(_mtc2000s, artist, album);
     }
 
     public UserScoreOfflineRecord? FindUserScores(string artist, string album, bool allowBuiltInSnapshot)
     {
         lock (_lock)
         {
-            var custom = _customUserScores.Find(artist, album);
-            var builtIn = allowBuiltInSnapshot ? _builtInUserScores.Find(artist, album) : null;
+            var custom = FindAcrossArtistAliases(_customUserScores, artist, album);
+            var builtIn = allowBuiltInSnapshot ? FindAcrossArtistAliases(_builtInUserScores, artist, album) : null;
 
             if (custom == null) return builtIn;
             if (builtIn == null) return custom;
@@ -2456,7 +2582,7 @@ public sealed class OfflineRankingsService
     {
         lock (_lock)
         {
-            var rec = _bb200Runs.Find(artist, album);
+            var rec = FindAcrossArtistAliases(_bb200Runs, artist, album);
             if (rec == null) return null;
 
             DateTime debut;
@@ -2493,8 +2619,8 @@ public sealed class OfflineRankingsService
         lock (_lock)
         {
             // Runtime aoty_overrides.json takes priority over built-in cm_sales.json
-            var custom = _customCmSales.Find(artist, album);
-            var builtIn = _builtInCmSales.Find(artist, album);
+            var custom = FindAcrossArtistAliases(_customCmSales, artist, album);
+            var builtIn = FindAcrossArtistAliases(_builtInCmSales, artist, album);
             if (custom == null) return builtIn;
             if (builtIn == null) return custom;
             return new CmSalesOfflineRecord
@@ -2510,7 +2636,7 @@ public sealed class OfflineRankingsService
 
     public GrammyOfflineRecord? FindGrammy(string artist, string album)
     {
-        lock (_lock) return _grammy.Find(artist, album);
+        lock (_lock) return FindAcrossArtistAliases(_grammy, artist, album);
     }
 
     [DllImport("kernel32.dll", CharSet = CharSet.Unicode)]
@@ -3114,19 +3240,19 @@ public sealed class OfflineRankingsService
 
     public Decade2010sListsOfflineRecord? FindDecade2010sLists(string artist, string album)
     {
-        lock (_lock) return _decade2010sLists.Find(artist, album);
+        lock (_lock) return FindAcrossArtistAliases(_decade2010sLists, artist, album);
     }
 
     public RiaaAlbumOfflineRecord? FindRiaaAlbum(string artist, string album)
     {
-        lock (_lock) return _riaaAlbums.Find(artist, album);
+        lock (_lock) return FindAcrossArtistAliases(_riaaAlbums, artist, album);
     }
 
     public Bb200YearEndOfflineRecord? FindBb200YearEnd(string artist, string album)
     {
         lock (_lock)
         {
-            var matches = _bb200YearEnd.FindAll(artist, album);
+            var matches = FindAllAcrossArtistAliases(_bb200YearEnd, artist, album);
             if (matches.Count == 0) return null;
             if (matches.Count == 1) return matches[0];
             var merged = matches
@@ -3143,7 +3269,7 @@ public sealed class OfflineRankingsService
     {
         lock (_lock)
         {
-            var matches = _ifpiAlbums.FindAll(artist, album);
+            var matches = FindAllAcrossArtistAliases(_ifpiAlbums, artist, album);
             if (matches.Count == 0) return null;
             if (matches.Count == 1) return matches[0];
             var merged = matches
@@ -3163,10 +3289,10 @@ public sealed class OfflineRankingsService
         var cleanTrack = CleanTrackForChartMatch(track);
         lock (_lock)
         {
-            var matches = _hot100YearEnd.FindAll(artist, track);
+            var matches = FindAllAcrossArtistAliases(_hot100YearEnd, artist, track);
             if (!string.Equals(cleanTrack, track, StringComparison.OrdinalIgnoreCase))
             {
-                foreach (var m in _hot100YearEnd.FindAll(artist, cleanTrack))
+                foreach (var m in FindAllAcrossArtistAliases(_hot100YearEnd, artist, cleanTrack))
                 {
                     if (!matches.Contains(m)) matches.Add(m);
                 }
@@ -3189,10 +3315,10 @@ public sealed class OfflineRankingsService
         var cleanTrack = CleanTrackForChartMatch(track);
         lock (_lock)
         {
-            var matches = _ifpiSingles.FindAll(artist, track);
+            var matches = FindAllAcrossArtistAliases(_ifpiSingles, artist, track);
             if (!string.Equals(cleanTrack, track, StringComparison.OrdinalIgnoreCase))
             {
-                foreach (var m in _ifpiSingles.FindAll(artist, cleanTrack))
+                foreach (var m in FindAllAcrossArtistAliases(_ifpiSingles, artist, cleanTrack))
                 {
                     if (!matches.Contains(m)) matches.Add(m);
                 }
@@ -3215,10 +3341,10 @@ public sealed class OfflineRankingsService
         var cleanTrack = CleanTrackForChartMatch(track);
         lock (_lock)
         {
-            var rec = _hot100Runs.Find(artist, track);
+            var rec = FindAcrossArtistAliases(_hot100Runs, artist, track);
             if (rec == null && !string.Equals(cleanTrack, track, StringComparison.OrdinalIgnoreCase))
             {
-                rec = _hot100Runs.Find(artist, cleanTrack);
+                rec = FindAcrossArtistAliases(_hot100Runs, artist, cleanTrack);
             }
             if (rec == null || rec.Points == null || rec.Points.Count < 2) return null;
             if (!DateTime.TryParseExact(rec.DebutDate, "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out var debut))
@@ -3255,10 +3381,10 @@ public sealed class OfflineRankingsService
         var cleanTrack = CleanTrackForChartMatch(track);
         lock (_lock)
         {
-            var rec = _spotifyDaily.Find(artist, track);
+            var rec = FindAcrossArtistAliases(_spotifyDaily, artist, track);
             if (rec == null && !string.Equals(cleanTrack, track, StringComparison.OrdinalIgnoreCase))
             {
-                rec = _spotifyDaily.Find(artist, cleanTrack);
+                rec = FindAcrossArtistAliases(_spotifyDaily, artist, cleanTrack);
             }
             if (rec == null || rec.Peak <= 0 || rec.TotalDays <= 0) return null;
 

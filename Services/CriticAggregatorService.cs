@@ -14,7 +14,7 @@ public sealed partial class CriticAggregatorService : IDisposable
     private readonly HttpClient _http;
     private readonly System.Collections.Concurrent.ConcurrentDictionary<string, List<RiaaAlbumOfflineRecord>> _liveRiaaCache = new(StringComparer.Ordinal);
 
-    public const int CurrentCacheSchemaVersion = 28;
+    public const int CurrentCacheSchemaVersion = 29;
 
     private static readonly SemaphoreSlim MbRateGate = new(1, 1);
     private static DateTime _lastMbRequestUtc = DateTime.MinValue;
@@ -189,11 +189,12 @@ public sealed partial class CriticAggregatorService : IDisposable
             }
         }
 
+        var globalArtist = OfflineRankingsService.ResolvePreferredGlobalArtistName(enriched.Artist);
         var critics = new AlbumCritics
         {
             AlbumKey = albumKey,
             MatchedAlbumTitle = enriched.Album,
-            MatchedArtist = MetadataCleaner.ExtractPrimaryArtist(enriched.Artist),
+            MatchedArtist = MetadataCleaner.ExtractPrimaryArtist(globalArtist),
             ReleaseYear = enriched.ReleaseYear,
             FetchedAt = DateTimeOffset.UtcNow,
             IsManualOverride = !string.IsNullOrWhiteSpace(manualQuery),

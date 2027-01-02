@@ -870,5 +870,27 @@ Test("wwwroot/index.html has balanced layout tags and unique element IDs", () =>
     Assert(dupIds.Count == 0, $"Duplicate IDs in index.html: {string.Join(", ", dupIds)}");
 });
 
+// 30. Localized East Asian artist alias resolution across global charts & Kworb
+Test("OfflineRankingsService and StreamingAndHddService resolve localized East Asian artists on global charts", () =>
+{
+    var preferred = OfflineRankingsService.ResolvePreferredGlobalArtistName("防弹少年团");
+    Assert(preferred == "BTS", $"Expected 'BTS' for '防弹少年团', got '{preferred}'");
+    Assert(OfflineRankingsService.ResolvePreferredGlobalArtistName("Taylor Swift") == "Taylor Swift",
+        "Western artist name must remain unchanged");
+
+    var spo = offline.FindSpotifyDailySummary("防弹少年团", "SWIM");
+    Assert(spo != null && spo.TrackId == "68lbSrXDORS51pmyjZv712" && spo.Peak == 1 && spo.DaysAtPeak >= 20 && spo.TotalDays >= 200,
+        $"Expected BTS SWIM charting ID 68lbSrXDORS51pmyjZv712 (Peak #1, >=20d #1, >=200d total), got id={spo?.TrackId} p={spo?.Peak} px={spo?.DaysAtPeak} d={spo?.TotalDays}");
+
+    var h100 = offline.FindHot100Run("防弹少年团", "SWIM");
+    Assert(h100 != null && h100.Peak == 1 && h100.TotalWeeks >= 15,
+        $"Expected BTS SWIM Hot 100 #1 (>=15w), got p={h100?.Peak} w={h100?.TotalWeeks}");
+
+    var streaming = new StreamingAndHddService();
+    var kworbId = streaming.FindArtistIdOffline("防弹少年团");
+    Assert(kworbId == "3Nrfpe0tUJi4K4DXYWgMUX",
+        $"Expected BTS Kworb artist ID 3Nrfpe0tUJi4K4DXYWgMUX, got '{kworbId}'");
+});
+
 Console.WriteLine($"SmokeTests summary: {passed} passed, {failed} failed.");
 return failed == 0 ? 0 : 1;

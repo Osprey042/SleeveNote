@@ -9,7 +9,7 @@ $ErrorActionPreference = 'Stop'
 $tmpCsv = Join-Path $env:TEMP ('hot100_' + [guid]::NewGuid().ToString('N').Substring(0,8) + '.csv')
 Write-Host "Downloading Billboard Hot 100 CSV from $CsvUrl ..."
 $wc = New-Object System.Net.WebClient
-$wc.Headers.Add('User-Agent', 'SleeveNote/1.5.1 (https://github.com/Osprey042/SleeveNote; data-sync)')
+$wc.Headers.Add('User-Agent', 'SleeveNote/1.5.2 (https://github.com/Osprey042/SleeveNote; data-sync)')
 $wc.DownloadFile($CsvUrl, $tmpCsv)
 $csvSizeMB = [Math]::Round((Get-Item $tmpCsv).Length / 1MB, 2)
 Write-Host "Downloaded $csvSizeMB MB to $tmpCsv"
