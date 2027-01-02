@@ -993,6 +993,7 @@ public sealed class DatabaseService
             if (loaded != null)
             {
                 loaded.Thresholds ??= new DisplayThresholds();
+                loaded.SectionOrder = AppSettings.NormalizeSectionOrder(loaded.SectionOrder);
 
                 // One-time v11 migration: hide Wikipedia global certified sales fallback by default
                 using var migCheck = conn.CreateCommand();

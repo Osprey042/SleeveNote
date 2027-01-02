@@ -1,6 +1,6 @@
-$ErrorActionPreference = "Stop"
+﻿$ErrorActionPreference = "Stop"
 
-$ua = @{ "User-Agent" = "SleeveNote/1.5.3 (https://github.com/Osprey042/SleeveNote; data-sync)" }
+$ua = @{ "User-Agent" = "SleeveNote/1.6.0 (https://github.com/Osprey042/SleeveNote; data-sync)" }
 $scriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
 $projectDir = Split-Path -Parent $scriptDir
 $outPath = Join-Path $projectDir "Data\user_scores_snapshot.json"

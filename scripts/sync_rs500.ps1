@@ -1,4 +1,4 @@
-<#
+﻿<#
 .SYNOPSIS
     可选工具：更新或扩充本地 Data\rs500_albums.json 离线榜单。
 .DESCRIPTION

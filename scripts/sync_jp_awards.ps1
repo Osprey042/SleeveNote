@@ -20,7 +20,7 @@ if ([string]::IsNullOrWhiteSpace($OutPath)) {
     $OutPath = Join-Path $scriptDir "..\Data\jp_awards.json"
 }
 
-$UserAgent = "SleeveNote/1.5.3 (https://github.com/Osprey042/SleeveNote; data-sync)"
+$UserAgent = "SleeveNote/1.6.0 (https://github.com/Osprey042/SleeveNote; data-sync)"
 
 function Invoke-WikiParse([string]$Lang, [string]$Title, [string]$Section = "") {
     $url = "https://$Lang.wikipedia.org/w/api.php?action=parse&prop=text&format=json&redirects=1&page=" + [Uri]::EscapeDataString($Title)
@@ -169,6 +169,7 @@ function Test-SkipValue([string]$S) {
     if ([string]::IsNullOrWhiteSpace($S)) { return $true }
     $t = $S.Trim()
     if ($t -match '^(?:なし|該当なし|未発表|未定|N/A|—|–|-|\?|\s*)$') { return $true }
+    if ($t -match '引用エラー|<ref|^\^|^Oricon(?:\s+\d+)?$|という名前の注釈|無効な|閲覧|https?://|www\.') { return $true }
     return $false
 }
 
@@ -224,6 +225,15 @@ function Parse-JaArtistWork([string]$Text, [bool]$IsAlbum) {
         $m2 = [regex]::Match($t, '^『([^『』]+)』\s*(?:[-–—/／]|[\(（])\s*([^\)）]+?)\s*[\)）]?\s*$')
         if ($m2.Success) {
             return @{ Artist = (Clean-ArtistText $m2.Groups[2].Value); Work = (Clean-WorkTitle $m2.Groups[1].Value) }
+        }
+        # Format 2b: 『Album』 Artist (e.g. 『Fantôme』宇多田ヒカル or 『YELLOW DANCER』 星野源)
+        $m2b = [regex]::Match($t, '^『([^『』]+)』\s*([^\s\-–—/／\(（].+)$')
+        if ($m2b.Success) {
+            $ar = Clean-ArtistText $m2b.Groups[2].Value
+            $wk = Clean-WorkTitle $m2b.Groups[1].Value
+            if (-not (Test-SkipValue $ar) -and -not (Test-SkipValue $wk)) {
+                return @{ Artist = $ar; Work = $wk }
+            }
         }
         # Format 3: Artist「Album」
         $m3 = [regex]::Match($t, '^(.+?)\s*「([^「」]+)」')
@@ -467,8 +477,10 @@ $jraSongNomCount = 0; $jraAlbCount = 0
 
 function Extract-ListItemsFromSectionHtml([string]$Html) {
     $items = New-Object System.Collections.Generic.List[string]
-    # Remove nested nav/style/table headers if not relevant
-    $liMatches = [regex]::Matches($Html, '(?is)<li\b[^>]*>(.*?)</li>')
+    # Strip MediaWiki reference lists so citation errors/footnotes are never parsed as award entries
+    $cleanedHtml = [regex]::Replace($Html, '(?is)<ol\b[^>]*class="[^"]*references[^"]*"[^>]*>.*?</ol>', '')
+    $cleanedHtml = [regex]::Replace($cleanedHtml, '(?is)<div\b[^>]*class="[^"]*reflist[^"]*"[^>]*>.*?</div>', '')
+    $liMatches = [regex]::Matches($cleanedHtml, '(?is)<li\b[^>]*>(.*?)</li>')
     foreach ($li in $liMatches) {
         $txt = Clean-Text $li.Groups[1].Value
         if (-not (Test-SkipValue $txt)) { $items.Add($txt) }

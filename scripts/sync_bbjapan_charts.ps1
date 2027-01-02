@@ -1,4 +1,4 @@
-param(
+﻿param(
     [string]$RunsOutPath = (Join-Path (Split-Path $PSScriptRoot -Parent) 'Data\bbjapan_runs.json'),
     [string]$YearEndOutPath = (Join-Path (Split-Path $PSScriptRoot -Parent) 'Data\bbjapan_yearend.json'),
     [int]$YearFrom = 2008,

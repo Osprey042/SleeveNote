@@ -23,15 +23,21 @@ public sealed class StreamingAndHddService : IDisposable
     private readonly ConcurrentDictionary<string, CachedSpotifyDaily> _spotifyDailyCache = new(StringComparer.Ordinal);
 
     private readonly SemaphoreSlim _hddLock = new(1, 1);
+    private readonly SemaphoreSlim _melonRealtimeLock = new(1, 1);
+    private readonly SemaphoreSlim _melonDailyLock = new(1, 1);
     private HddChartsCache? _hddCache;
+    private MelonRealtimeChartsCache? _melonRealtimeCache;
+    private MelonDailyChartCache? _melonDailyCache;
 
     private static readonly TimeSpan KworbTtl = TimeSpan.FromHours(12);
     private static readonly TimeSpan HddTtl = TimeSpan.FromHours(4);
+    private static readonly TimeSpan MelonRealtimeTtl = TimeSpan.FromMinutes(15);
+    private static readonly TimeSpan MelonDailyTtl = TimeSpan.FromHours(2);
     private static readonly TimeSpan TrackChartHitTtl = TimeSpan.FromHours(24);
     private static readonly TimeSpan TrackChartMissTtl = TimeSpan.FromHours(2);
     private static readonly TimeSpan ExtArtistTtl = TimeSpan.FromDays(7);
     private static readonly TimeSpan ExtArtistMissTtl = TimeSpan.FromMinutes(20);
-    private const int CurrentDiskCacheVersion = 3;
+    private const int CurrentDiskCacheVersion = 4;
 
     private sealed class KworbArtistItem
     {
@@ -49,6 +55,31 @@ public sealed class StreamingAndHddService : IDisposable
     public sealed record HddYtdRow(string NormArtist, string NormAlbum, string CompactArtist, string CompactAlbum, HddYtdMetrics Metrics);
     private sealed record HddChartsCache(List<HddWeeklyRow> Weekly, List<HddYtdRow> Ytd, string? WeeklyDate, string? YtdDate, DateTimeOffset FetchedAt);
 
+    public sealed record MelonChartRow(
+        int Rank,
+        string SongId,
+        string Title,
+        string Artist,
+        string Album,
+        string ChangeType,
+        int? Change,
+        string[] NormArtistKeys,
+        string[] NormTrackKeys,
+        string[] CompactTrackKeys,
+        bool IsReRecording);
+    private sealed record MelonRealtimeChartsCache(
+        List<MelonChartRow> Top100,
+        List<MelonChartRow> Hot100,
+        string? Top100Date,
+        string? Top100Time,
+        string? Hot100Date,
+        string? Hot100Time,
+        DateTimeOffset FetchedAt);
+    private sealed record MelonDailyChartCache(
+        List<MelonChartRow> Daily,
+        string? ChartDate,
+        DateTimeOffset FetchedAt);
+
     private sealed class DiskCachePayload
     {
         public int Version { get; set; } = CurrentDiskCacheVersion;
@@ -57,6 +88,8 @@ public sealed class StreamingAndHddService : IDisposable
         public Dictionary<string, CachedUkSingles> UkSingles { get; set; } = new();
         public Dictionary<string, CachedSpotifyDaily> SpotifyDaily { get; set; } = new();
         public HddChartsCache? Hdd { get; set; }
+        public MelonRealtimeChartsCache? MelonRealtime { get; set; }
+        public MelonDailyChartCache? MelonDaily { get; set; }
     }
 
     public StreamingAndHddService()
@@ -126,7 +159,7 @@ public sealed class StreamingAndHddService : IDisposable
             if (payload == null) return;
 
             var now = DateTimeOffset.UtcNow;
-            bool isCurrentVersion = payload.Version >= CurrentDiskCacheVersion;
+            bool isV3OrNewer = payload.Version >= 3;
             foreach (var kv in payload.ExtArtistIds)
             {
                 // Never load poisoned negative artist ID misses from disk
@@ -142,8 +175,8 @@ public sealed class StreamingAndHddService : IDisposable
             {
                 foreach (var kv in payload.UkSingles)
                 {
-                    // v3: drop older UK runs (originals could have been matched to "(Taylor's Version)" re-recording pages)
-                    if (kv.Value.ExpiresAt > now && isCurrentVersion)
+                    // v3+: drop older UK runs (originals could have been matched to "(Taylor's Version)" re-recording pages)
+                    if (kv.Value.ExpiresAt > now && isV3OrNewer)
                         _ukSinglesCache[kv.Key] = kv.Value;
                 }
             }
@@ -151,14 +184,22 @@ public sealed class StreamingAndHddService : IDisposable
             {
                 foreach (var kv in payload.SpotifyDaily)
                 {
-                    // Drop old v1 SpotifyDaily entries (fixes truncated daily/null runs like Levitating & Blinding Lights)
-                    if (isCurrentVersion && kv.Value.Run != null && kv.Value.ExpiresAt > now)
+                    // Drop old v1/v2 SpotifyDaily entries (fixes truncated daily/null runs like Levitating & Blinding Lights)
+                    if (isV3OrNewer && kv.Value.Run != null && kv.Value.ExpiresAt > now)
                         _spotifyDailyCache[kv.Key] = kv.Value;
                 }
             }
             if (payload.Hdd != null && now - payload.Hdd.FetchedAt < HddTtl)
             {
                 _hddCache = payload.Hdd;
+            }
+            if (payload.MelonRealtime != null && now - payload.MelonRealtime.FetchedAt < MelonRealtimeTtl)
+            {
+                _melonRealtimeCache = payload.MelonRealtime;
+            }
+            if (payload.MelonDaily != null && now - payload.MelonDaily.FetchedAt < MelonDailyTtl)
+            {
+                _melonDailyCache = payload.MelonDaily;
             }
         }
         catch (Exception ex)
@@ -191,7 +232,9 @@ public sealed class StreamingAndHddService : IDisposable
                         SpotifyDaily = _spotifyDailyCache
                             .Where(kv => kv.Value.Run != null && kv.Value.ExpiresAt > now)
                             .ToDictionary(kv => kv.Key, kv => kv.Value),
-                        Hdd = _hddCache != null && now - _hddCache.FetchedAt < HddTtl ? _hddCache : null
+                        Hdd = _hddCache != null && now - _hddCache.FetchedAt < HddTtl ? _hddCache : null,
+                        MelonRealtime = _melonRealtimeCache != null && now - _melonRealtimeCache.FetchedAt < MelonRealtimeTtl ? _melonRealtimeCache : null,
+                        MelonDaily = _melonDailyCache != null && now - _melonDailyCache.FetchedAt < MelonDailyTtl ? _melonDailyCache : null
                     };
                     var json = JsonSerializer.Serialize(payload);
                     File.WriteAllText(_diskCachePath, json);
@@ -250,7 +293,14 @@ public sealed class StreamingAndHddService : IDisposable
     /// <summary>
     /// Fast 0ms synchronous cache lookup for instant updates on cold start & track switches.
     /// </summary>
-    public LiveCommercialMetrics? TryLookupCached(string artist, string album, string track, string? wikiTitle = null, string? knownSpotifyTrackId = null)
+    public LiveCommercialMetrics? TryLookupCached(
+        string artist,
+        string album,
+        string track,
+        string? wikiTitle = null,
+        string? knownSpotifyTrackId = null,
+        bool isKoreanTrack = false,
+        string? knownMelonSongId = null)
     {
         var globalArtist = OfflineRankingsService.ResolvePreferredGlobalArtistName(artist);
         var artistId = FindArtistIdOffline(artist);
@@ -296,7 +346,28 @@ public sealed class StreamingAndHddService : IDisposable
             spoDailyRun = sdHit.Run;
         }
 
-        if (spotify == null && hddW == null && hddY == null && ukRun == null && spoDailyRun == null) return null;
+        MelonLiveRankMetrics? melonRealtime = null;
+        MelonLiveRankMetrics? melonDaily = null;
+        bool wantMelon = !string.IsNullOrWhiteSpace(track) && (isKoreanTrack || !string.IsNullOrWhiteSpace(knownMelonSongId));
+        if (wantMelon)
+        {
+            var now = DateTimeOffset.UtcNow;
+            var mr = _melonRealtimeCache;
+            if (mr != null && now - mr.FetchedAt < MelonRealtimeTtl)
+            {
+                melonRealtime = MatchMelonChartRow(mr.Top100, artist, track, knownMelonSongId, "TOP100", mr.Top100Date, mr.Top100Time)
+                    ?? MatchMelonChartRow(mr.Hot100, artist, track, knownMelonSongId, "HOT100", mr.Hot100Date, mr.Hot100Time);
+            }
+            var md = _melonDailyCache;
+            if (md != null && now - md.FetchedAt < MelonDailyTtl)
+            {
+                melonDaily = MatchMelonChartRow(md.Daily, artist, track, knownMelonSongId, "DAILY", md.ChartDate, null);
+            }
+        }
+
+        if (spotify == null && hddW == null && hddY == null && ukRun == null && spoDailyRun == null
+            && melonRealtime == null && melonDaily == null)
+            return null;
 
         return new LiveCommercialMetrics
         {
@@ -306,11 +377,18 @@ public sealed class StreamingAndHddService : IDisposable
             HddWeekly = hddW,
             HddYtd = hddY,
             UkSinglesRun = ukRun,
-            SpotifyDailyRun = spoDailyRun
+            SpotifyDailyRun = spoDailyRun,
+            MelonRealtime = melonRealtime,
+            MelonDaily = melonDaily
         };
     }
 
-    public bool HasCachedTrackCharts(string artist, string track, string? knownSpotifyTrackId = null)
+    public bool HasCachedTrackCharts(
+        string artist,
+        string track,
+        string? knownSpotifyTrackId = null,
+        bool isKoreanTrack = false,
+        string? knownMelonSongId = null)
     {
         var now = DateTimeOffset.UtcNow;
         var globalArtist = OfflineRankingsService.ResolvePreferredGlobalArtistName(artist);
@@ -319,7 +397,11 @@ public sealed class StreamingAndHddService : IDisposable
             || (_ukSinglesCache.TryGetValue(trackKey, out var uk) && uk.ExpiresAt > now);
         bool sdCached = string.IsNullOrWhiteSpace(knownSpotifyTrackId)
             || (_spotifyDailyCache.TryGetValue(knownSpotifyTrackId, out var sd) && sd.ExpiresAt > now);
-        return ukCached && sdCached;
+        bool wantMelon = !string.IsNullOrWhiteSpace(track) && (isKoreanTrack || !string.IsNullOrWhiteSpace(knownMelonSongId));
+        bool melonCached = !wantMelon
+            || ((_melonRealtimeCache != null && now - _melonRealtimeCache.FetchedAt < MelonRealtimeTtl)
+                && (_melonDailyCache != null && now - _melonDailyCache.FetchedAt < MelonDailyTtl));
+        return ukCached && sdCached && melonCached;
     }
 
     public async Task<LiveCommercialMetrics?> FetchAsync(
@@ -328,7 +410,9 @@ public sealed class StreamingAndHddService : IDisposable
         string track,
         string? wikiTitle = null,
         string? knownSpotifyTrackId = null,
-        CancellationToken ct = default)
+        CancellationToken ct = default,
+        bool isKoreanTrack = false,
+        string? knownMelonSongId = null)
     {
         if (string.IsNullOrWhiteSpace(artist)) return null;
 
@@ -342,12 +426,18 @@ public sealed class StreamingAndHddService : IDisposable
             ? FetchSpotifyDailyRunSafeAsync(knownSpotifyTrackId, ct)
             : Task.FromResult<SpotifyDailyChartRun?>(null);
 
-        await Task.WhenAll(kworbTask, hddTask, ukTask, knownDailyTask);
+        bool wantMelon = !string.IsNullOrWhiteSpace(track) && (isKoreanTrack || !string.IsNullOrWhiteSpace(knownMelonSongId));
+        var melonRtTask = wantMelon ? EnsureMelonRealtimeSafeAsync(ct) : Task.FromResult<MelonRealtimeChartsCache?>(null);
+        var melonDayTask = wantMelon ? EnsureMelonDailySafeAsync(ct) : Task.FromResult<MelonDailyChartCache?>(null);
+
+        await Task.WhenAll(kworbTask, hddTask, ukTask, knownDailyTask, melonRtTask, melonDayTask);
 
         var spotify = kworbTask.Result;
         var hdd = hddTask.Result;
         var ukRun = ukTask.Result;
         var spoDailyRun = knownDailyTask.Result;
+        var melonRtCache = melonRtTask.Result;
+        var melonDayCache = melonDayTask.Result;
 
         if (spoDailyRun == null
             && string.IsNullOrWhiteSpace(knownSpotifyTrackId)
@@ -359,7 +449,21 @@ public sealed class StreamingAndHddService : IDisposable
         HddWeeklyMetrics? hddW = hdd != null ? FindHddWeekly(hdd.Weekly, globalArtist, album, wikiTitle) : null;
         HddYtdMetrics? hddY = hdd != null ? FindHddYtd(hdd.Ytd, globalArtist, album, wikiTitle) : null;
 
-        if (spotify == null && hddW == null && hddY == null && ukRun == null && spoDailyRun == null) return null;
+        MelonLiveRankMetrics? melonRealtime = null;
+        if (melonRtCache != null)
+        {
+            melonRealtime = MatchMelonChartRow(melonRtCache.Top100, artist, track, knownMelonSongId, "TOP100", melonRtCache.Top100Date, melonRtCache.Top100Time)
+                ?? MatchMelonChartRow(melonRtCache.Hot100, artist, track, knownMelonSongId, "HOT100", melonRtCache.Hot100Date, melonRtCache.Hot100Time);
+        }
+        MelonLiveRankMetrics? melonDaily = null;
+        if (melonDayCache != null)
+        {
+            melonDaily = MatchMelonChartRow(melonDayCache.Daily, artist, track, knownMelonSongId, "DAILY", melonDayCache.ChartDate, null);
+        }
+
+        if (spotify == null && hddW == null && hddY == null && ukRun == null && spoDailyRun == null
+            && melonRealtime == null && melonDaily == null)
+            return null;
 
         return new LiveCommercialMetrics
         {
@@ -369,7 +473,9 @@ public sealed class StreamingAndHddService : IDisposable
             HddWeekly = hddW,
             HddYtd = hddY,
             UkSinglesRun = ukRun,
-            SpotifyDailyRun = spoDailyRun
+            SpotifyDailyRun = spoDailyRun,
+            MelonRealtime = melonRealtime,
+            MelonDaily = melonDaily
         };
     }
 
@@ -1529,9 +1635,349 @@ public sealed class StreamingAndHddService : IDisposable
         return int.TryParse(m.Groups[1].Value, out var val) ? val : null;
     }
 
+    private async Task<MelonRealtimeChartsCache?> EnsureMelonRealtimeSafeAsync(CancellationToken ct)
+    {
+        var cur = _melonRealtimeCache;
+        if (cur != null && DateTimeOffset.UtcNow - cur.FetchedAt < MelonRealtimeTtl)
+            return cur;
+
+        await _melonRealtimeLock.WaitAsync(ct);
+        try
+        {
+            cur = _melonRealtimeCache;
+            if (cur != null && DateTimeOffset.UtcNow - cur.FetchedAt < MelonRealtimeTtl)
+                return cur;
+
+            var topTask = FetchStringOrNullAsync("https://www.melon.com/chart/index.htm", ct);
+            var hotTask = FetchStringOrNullAsync("https://www.melon.com/chart/hot100/index.htm", ct);
+            await Task.WhenAll(topTask, hotTask);
+
+            var (topRows, topDate, topTime) = !string.IsNullOrEmpty(topTask.Result)
+                ? ParseMelonChartHtml(topTask.Result, includeTime: true)
+                : (new List<MelonChartRow>(), null, null);
+            var (hotRows, hotDate, hotTime) = !string.IsNullOrEmpty(hotTask.Result)
+                ? ParseMelonChartHtml(hotTask.Result, includeTime: true)
+                : (new List<MelonChartRow>(), null, null);
+
+            if (topRows.Count == 0 && hotRows.Count == 0)
+                return cur;
+
+            var refreshed = new MelonRealtimeChartsCache(topRows, hotRows, topDate, topTime, hotDate, hotTime, DateTimeOffset.UtcNow);
+            _melonRealtimeCache = refreshed;
+            SaveDiskCacheSafe();
+            return refreshed;
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
+        catch (Exception ex)
+        {
+            AppLogger.Warn("StreamingHdd", $"Melon realtime fetch failed: {ex.Message}");
+            return cur;
+        }
+        finally
+        {
+            _melonRealtimeLock.Release();
+        }
+    }
+
+    private async Task<MelonDailyChartCache?> EnsureMelonDailySafeAsync(CancellationToken ct)
+    {
+        var cur = _melonDailyCache;
+        if (cur != null && DateTimeOffset.UtcNow - cur.FetchedAt < MelonDailyTtl)
+            return cur;
+
+        await _melonDailyLock.WaitAsync(ct);
+        try
+        {
+            cur = _melonDailyCache;
+            if (cur != null && DateTimeOffset.UtcNow - cur.FetchedAt < MelonDailyTtl)
+                return cur;
+
+            var html = await FetchStringOrNullAsync("https://www.melon.com/chart/day/index.htm", ct);
+            if (string.IsNullOrEmpty(html))
+                return cur;
+
+            var (dailyRows, dailyDate, _) = ParseMelonChartHtml(html, includeTime: false);
+            if (dailyRows.Count == 0)
+                return cur;
+
+            var refreshed = new MelonDailyChartCache(dailyRows, dailyDate, DateTimeOffset.UtcNow);
+            _melonDailyCache = refreshed;
+            SaveDiskCacheSafe();
+            return refreshed;
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
+        catch (Exception ex)
+        {
+            AppLogger.Warn("StreamingHdd", $"Melon daily fetch failed: {ex.Message}");
+            return cur;
+        }
+        finally
+        {
+            _melonDailyLock.Release();
+        }
+    }
+
+    private static string CleanMelonText(string? raw)
+    {
+        if (string.IsNullOrWhiteSpace(raw)) return string.Empty;
+        var s = Regex.Replace(raw, @"<[^>]+>", " ");
+        s = WebUtility.HtmlDecode(s).Replace('\u00A0', ' ');
+        return Regex.Replace(s, @"\s+", " ").Trim();
+    }
+
+    private static string[] ExpandMelonArtistKeys(string rawArtist)
+    {
+        var keys = new HashSet<string>(StringComparer.Ordinal);
+        if (string.IsNullOrWhiteSpace(rawArtist)) return Array.Empty<string>();
+
+        var segments = new List<string> { rawArtist };
+        foreach (var part in Regex.Split(rawArtist, @"\s*[,&]\s*"))
+        {
+            if (!string.IsNullOrWhiteSpace(part))
+                segments.Add(part.Trim());
+        }
+
+        foreach (var seg in segments)
+        {
+            foreach (var variant in OfflineRankingsService.ExtractBilingualArtistVariants(seg))
+            {
+                var norm = OfflineRankingsService.NormalizeEastAsianForMatch(variant);
+                if (!string.IsNullOrEmpty(norm))
+                {
+                    keys.Add(norm);
+                    var compact = norm.Replace(" ", "");
+                    if (!string.IsNullOrEmpty(compact)) keys.Add(compact);
+                }
+            }
+            foreach (var alias in OfflineRankingsService.GetGlobalArtistAliasFallbacks(seg))
+            {
+                var norm = OfflineRankingsService.NormalizeEastAsianForMatch(alias);
+                if (!string.IsNullOrEmpty(norm))
+                {
+                    keys.Add(norm);
+                    var compact = norm.Replace(" ", "");
+                    if (!string.IsNullOrEmpty(compact)) keys.Add(compact);
+                }
+            }
+        }
+
+        return keys.ToArray();
+    }
+
+    private static (string[] NormKeys, string[] CompactKeys) ExpandMelonTrackKeys(string rawTitle)
+    {
+        var normKeys = new HashSet<string>(StringComparer.Ordinal);
+        var compactKeys = new HashSet<string>(StringComparer.Ordinal);
+        if (string.IsNullOrWhiteSpace(rawTitle))
+            return (Array.Empty<string>(), Array.Empty<string>());
+
+        void AddCandidate(string cand)
+        {
+            var n = OfflineRankingsService.NormalizeEastAsianForMatch(cand);
+            if (!string.IsNullOrEmpty(n))
+            {
+                normKeys.Add(n);
+                var c = n.Replace(" ", "");
+                if (!string.IsNullOrEmpty(c)) compactKeys.Add(c);
+            }
+        }
+
+        var folded = OfflineRankingsService.FoldFullWidth(rawTitle).Trim();
+        var cleaned = OfflineRankingsService.CleanTrackForChartMatch(folded);
+        AddCandidate(folded);
+        if (!string.IsNullOrWhiteSpace(cleaned))
+            AddCandidate(cleaned);
+
+        // Split bilingual parenthesized title such as "연애의 조건 (Love Options)"
+        var paren = Regex.Match(folded, @"^(.+?)\s*[\(（]([^\)）]+)[\)）]\s*$");
+        if (paren.Success)
+        {
+            var outer = paren.Groups[1].Value.Trim();
+            var inner = paren.Groups[2].Value.Trim();
+            bool isTag = Regex.IsMatch(
+                inner,
+                @"\b(?:feat\.?|ft\.?|ver\.?|version|remix|inst\.?|instrumental|live|ost|remaster(?:ed)?|radio|edit|acoustic|demo|sped|slowed|explicit|clean|from\s)\b",
+                RegexOptions.IgnoreCase);
+            if (!isTag && inner.Length >= 2)
+            {
+                AddCandidate(outer);
+                AddCandidate(inner);
+            }
+        }
+
+        return (normKeys.ToArray(), compactKeys.ToArray());
+    }
+
+    internal static (List<MelonChartRow> Rows, string? ChartDate, string? ChartTime) ParseMelonChartHtml(string html, bool includeTime)
+    {
+        var rows = new List<MelonChartRow>();
+        if (string.IsNullOrWhiteSpace(html)) return (rows, null, null);
+
+        string? chartDate = null;
+        var dm = Regex.Match(html, @"<span\s+class=""year""[^>]*>\s*(\d{4})\.(\d{2})\.(\d{2})\s*</span>", RegexOptions.IgnoreCase);
+        if (dm.Success)
+            chartDate = $"{dm.Groups[1].Value}-{dm.Groups[2].Value}-{dm.Groups[3].Value}";
+
+        string? chartTime = null;
+        if (includeTime)
+        {
+            var hm = Regex.Match(html, @"<span\s+class=""hour""[^>]*>\s*(\d{1,2}:\d{2})\s*</span>", RegexOptions.IgnoreCase);
+            if (hm.Success)
+                chartTime = hm.Groups[1].Value;
+        }
+
+        var trMatches = Regex.Matches(html, @"<tr\b([^>]*\bclass=""[^""]*\blst(?:50|100)\b[^""]*""[^>]*)>([\s\S]*?)</tr>", RegexOptions.IgnoreCase);
+        foreach (Match tr in trMatches)
+        {
+            var attrs = tr.Groups[1].Value;
+            var body = tr.Groups[2].Value;
+
+            var rm = Regex.Match(body, @"<span\s+class=""rank\b[^""]*""[^>]*>\s*(\d{1,3})\s*</span>", RegexOptions.IgnoreCase);
+            if (!rm.Success || !int.TryParse(rm.Groups[1].Value, out var rank) || rank < 1 || rank > 100)
+                continue;
+
+            string songId = string.Empty;
+            var ds = Regex.Match(attrs, @"data-song-no=""(\d+)""", RegexOptions.IgnoreCase);
+            if (ds.Success)
+            {
+                songId = ds.Groups[1].Value;
+            }
+            else
+            {
+                var sm = Regex.Match(body, @"(?:goSongDetail\('?(\d+)'?\)|playSong\('[^']*',\s*'?(\d+)'?\))", RegexOptions.IgnoreCase);
+                if (sm.Success)
+                    songId = !string.IsNullOrEmpty(sm.Groups[1].Value) ? sm.Groups[1].Value : sm.Groups[2].Value;
+            }
+
+            string changeType = "static";
+            int? change = 0;
+            var mv = Regex.Match(body, @"bullet_icons\s+(rank_up|rank_down|rank_new|rank_static)", RegexOptions.IgnoreCase);
+            if (mv.Success)
+            {
+                var kind = mv.Groups[1].Value.ToLowerInvariant();
+                if (kind == "rank_up")
+                {
+                    changeType = "up";
+                    var um = Regex.Match(body, @"<span\s+class=""up""[^>]*>\s*(\d+)\s*</span>", RegexOptions.IgnoreCase);
+                    change = um.Success && int.TryParse(um.Groups[1].Value, out var upVal) ? upVal : 1;
+                }
+                else if (kind == "rank_down")
+                {
+                    changeType = "down";
+                    var dn = Regex.Match(body, @"<span\s+class=""down""[^>]*>\s*(\d+)\s*</span>", RegexOptions.IgnoreCase);
+                    change = dn.Success && int.TryParse(dn.Groups[1].Value, out var dnVal) ? -dnVal : -1;
+                }
+                else if (kind == "rank_new")
+                {
+                    changeType = "new";
+                    change = null;
+                }
+            }
+
+            var tm = Regex.Match(body, @"<div\s+class=""ellipsis\s+rank01""[^>]*>([\s\S]*?)</div>", RegexOptions.IgnoreCase);
+            var am = Regex.Match(body, @"<div\s+class=""ellipsis\s+rank02""[^>]*>([\s\S]*?)(?:<span\s+class=""checkEllipsis""|</div>)", RegexOptions.IgnoreCase);
+            var albm = Regex.Match(body, @"<div\s+class=""ellipsis\s+rank03""[^>]*>([\s\S]*?)</div>", RegexOptions.IgnoreCase);
+
+            var title = CleanMelonText(tm.Success ? tm.Groups[1].Value : null);
+            title = Regex.Replace(title, @"^(?:19금|TITLE)\s+", "", RegexOptions.IgnoreCase).Trim();
+            var artist = CleanMelonText(am.Success ? am.Groups[1].Value : null);
+            var album = CleanMelonText(albm.Success ? albm.Groups[1].Value : null);
+            if (string.IsNullOrWhiteSpace(title) || string.IsNullOrWhiteSpace(artist))
+                continue;
+
+            var artistKeys = ExpandMelonArtistKeys(artist);
+            var (normTrackKeys, compactTrackKeys) = ExpandMelonTrackKeys(title);
+            bool isReRec = MetadataCleaner.IsReRecording(title);
+
+            rows.Add(new MelonChartRow(rank, songId, title, artist, album, changeType, change, artistKeys, normTrackKeys, compactTrackKeys, isReRec));
+        }
+
+        return (rows, chartDate, chartTime);
+    }
+
+    internal static MelonLiveRankMetrics? MatchMelonChartRow(
+        List<MelonChartRow> rows,
+        string artist,
+        string track,
+        string? knownMelonSongId,
+        string chartType,
+        string? chartDate,
+        string? chartTime)
+    {
+        if (rows == null || rows.Count == 0) return null;
+
+        MelonChartRow? matched = null;
+
+        // 1. Exact SongId match from offline Melon archive
+        if (!string.IsNullOrWhiteSpace(knownMelonSongId))
+        {
+            matched = rows
+                .Where(r => !string.IsNullOrEmpty(r.SongId) && string.Equals(r.SongId, knownMelonSongId, StringComparison.Ordinal))
+                .OrderBy(r => r.Rank)
+                .FirstOrDefault();
+        }
+
+        // 2. Bilingual artist + track matching
+        if (matched == null && !string.IsNullOrWhiteSpace(artist) && !string.IsNullOrWhiteSpace(track))
+        {
+            var targetArtistKeys = new HashSet<string>(ExpandMelonArtistKeys(artist), StringComparer.Ordinal);
+            var (targetNormTracks, targetCompactTracks) = ExpandMelonTrackKeys(track);
+            var targetNormSet = new HashSet<string>(targetNormTracks, StringComparer.Ordinal);
+            var targetCompactSet = new HashSet<string>(targetCompactTracks, StringComparer.Ordinal);
+            bool wantReRec = MetadataCleaner.IsReRecording(track);
+
+            if (targetArtistKeys.Count > 0 && (targetNormSet.Count > 0 || targetCompactSet.Count > 0))
+            {
+                var artistMatches = rows
+                    .Where(r => r.IsReRecording == wantReRec && r.NormArtistKeys.Any(k => targetArtistKeys.Contains(k)))
+                    .OrderBy(r => r.Rank)
+                    .ToList();
+
+                // Exact normalized / compact title match
+                matched = artistMatches.FirstOrDefault(r =>
+                    r.NormTrackKeys.Any(t => targetNormSet.Contains(t))
+                    || r.CompactTrackKeys.Any(t => targetCompactSet.Contains(t)));
+
+                // Prefix fallback when both compact keys are sufficiently long
+                if (matched == null)
+                {
+                    var longTargets = targetCompactTracks.Where(t => t.Length >= 4).ToArray();
+                    if (longTargets.Length > 0)
+                    {
+                        matched = artistMatches.FirstOrDefault(r =>
+                            r.CompactTrackKeys.Any(rc =>
+                                rc.Length >= 4 && longTargets.Any(tc =>
+                                    rc.StartsWith(tc, StringComparison.Ordinal)
+                                    || tc.StartsWith(rc, StringComparison.Ordinal))));
+                    }
+                }
+            }
+        }
+
+        if (matched == null) return null;
+
+        return new MelonLiveRankMetrics
+        {
+            ChartType = chartType,
+            Rank = matched.Rank,
+            ChangeType = matched.ChangeType,
+            Change = matched.Change,
+            ChartDate = chartDate,
+            ChartTime = chartTime,
+            SongId = string.IsNullOrWhiteSpace(matched.SongId) ? null : matched.SongId,
+            SongUrl = string.IsNullOrWhiteSpace(matched.SongId)
+                ? null
+                : $"https://www.melon.com/song/detail.htm?songId={matched.SongId}",
+            MatchedTitle = matched.Title,
+            MatchedArtist = matched.Artist
+        };
+    }
+
     public void Dispose()
     {
         _http.Dispose();
         _hddLock.Dispose();
+        _melonRealtimeLock.Dispose();
+        _melonDailyLock.Dispose();
     }
 }

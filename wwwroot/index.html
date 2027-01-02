@@ -250,10 +250,14 @@
             <button class="source-link hidden" id="btnSpoDailyLink">SPO 日榜 ↗</button>
             <button class="source-link hidden" id="btnUkChartLink">UK 榜 ↗</button>
             <button class="source-link hidden" id="btnHddLink">HDD ↗</button>
+            <button class="source-link hidden" id="btnMelonLink">Melon ↗</button>
+            <button class="source-link hidden" id="btnFallbackToggleHidden"></button>
+            <button class="source-link hidden" id="btnFallbackClipGrab" title="在浏览器 RYM/AOTY 专辑页 Ctrl+A, Ctrl+C 后点此一键识分">识分</button>
+            <button class="source-link hidden" id="btnFallbackRematch">纠偏</button>
           </div>
 
           <!-- My Rating & One-line Note -->
-          <section class="glass-card rating-card">
+          <section class="glass-card rating-card" id="ratingCard">
             <div class="card-header">
               <div class="rating-title-wrap">
                 <span class="card-title">我的评分</span>
@@ -294,7 +298,7 @@
           </section>
 
           <!-- Personal Listening Stats -->
-          <section class="glass-card stats-card">
+          <section class="glass-card stats-card" id="statsCard">
             <div class="card-header">
               <span class="card-title">聆听</span>
             </div>
@@ -385,6 +389,18 @@
               <button class="seg-btn" data-val="dark">深色</button>
               <button class="seg-btn" data-val="light">浅色</button>
             </div>
+          </div>
+
+          <div class="setting-group">
+            <label class="setting-label">板块显示优先级</label>
+            <div class="section-order-list" id="sectionOrderList"></div>
+            <div class="toggle-group compact-toggle-group">
+              <label class="checkbox-row">
+                <span class="toggle-text">主流流行曲目自动优先展示商业与单曲榜单</span>
+                <input type="checkbox" class="ios-switch" id="setPrioritizePopCommercial" />
+              </label>
+            </div>
+            <div class="sync-desc">识别为 Pop / K-Pop / J-Pop / 华语流行等主流商业曲目时，自动将专辑商业与单曲榜单置顶于乐评与奖项之前。</div>
           </div>
 
           <div class="setting-group">

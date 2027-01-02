@@ -279,6 +279,8 @@ public sealed class OfflineRankingsService
     private readonly IndexedCatalog<MelonOfflineRecord> _melonCharts = new();
     private readonly IndexedCatalog<Hot100RunOfflineRecord> _bbJapanRuns = new();
     private readonly IndexedCatalog<Hot100YearEndOfflineRecord> _bbJapanYearEnd = new();
+    private readonly IndexedCatalog<OriconNo1OfflineRecord> _oriconAlbums = new();
+    private readonly IndexedCatalog<OriconNo1OfflineRecord> _oriconSingles = new();
 
     private readonly HashSet<string> _knownKoreanArtists = new(StringComparer.Ordinal);
     private readonly HashSet<string> _knownJapaneseArtists = new(StringComparer.Ordinal);
@@ -290,6 +292,8 @@ public sealed class OfflineRankingsService
     private int _melonUniqueCount;
     private int _bbJapanRunsUniqueCount;
     private int _bbJapanYearEndUniqueCount;
+    private int _oriconAlbumUniqueCount;
+    private int _oriconSingleUniqueCount;
 
     private int _decade2010sPubCount;
     private int _yearEndPubCount;
@@ -349,6 +353,7 @@ public sealed class OfflineRankingsService
             LoadMelonCharts(Path.Combine(baseDir, "Data", "melon_charts.json"));
             LoadBbJapanRuns(Path.Combine(baseDir, "Data", "bbjapan_runs.json"));
             LoadBbJapanYearEnd(Path.Combine(baseDir, "Data", "bbjapan_yearend.json"));
+            LoadOriconCharts(Path.Combine(baseDir, "Data", "oricon_charts.json"));
 
             var decPubs = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             foreach (var rec in _decade2010sLists.Items)
@@ -801,6 +806,8 @@ public sealed class OfflineRankingsService
                     melonCount = _melonUniqueCount,
                     bbJapanRunsCount = _bbJapanRunsUniqueCount,
                     bbJapanYearEndCount = _bbJapanYearEndUniqueCount,
+                    oriconAlbumsCount = _oriconAlbumUniqueCount,
+                    oriconSinglesCount = _oriconSingleUniqueCount,
                     yearEndAlbums = _yearEnd.Count,
                     yearEndEntries = _yearEndEntryCount,
                     yearEndPublications = _yearEndPubCount,
@@ -3430,10 +3437,12 @@ public sealed class OfflineRankingsService
 
         var krSingle = FindKrSingleAwards(artist, track);
         var jpSingle = FindJpSingleAwards(artist, track);
+        var oriconSingle = FindOriconSingle(artist, track);
 
         if (h100Run == null && spoDaily == null && h100 == null && ifpi == null
             && melonRun == null && (melonYe == null || melonYe.Count == 0)
             && bbjRun == null && (bbjYe == null || bbjYe.Count == 0)
+            && oriconSingle == null
             && krSingle == null && jpSingle == null)
             return null;
 
@@ -3447,6 +3456,14 @@ public sealed class OfflineRankingsService
             MelonYearEndRanks = melonYe ?? new List<BbYearEndRankItem>(),
             BbJapanRun = bbjRun,
             BbJapanYearEndRanks = bbjYe ?? new List<BbYearEndRankItem>(),
+            OriconSingleNo1 = oriconSingle != null
+                ? new OriconSingleNo1Summary
+                {
+                    WeeksAtNo1 = oriconSingle.WeeksAtNo1,
+                    PeakWeeklySales = oriconSingle.PeakWeeklySales,
+                    FirstDate = oriconSingle.FirstDate
+                }
+                : null,
             IsKoreanTrack = isKorean,
             IsJapaneseTrack = isJapanese,
             KrSingleAwards = krSingle?.Entries?.ToList() ?? new List<RegionalAwardEntry>(),
@@ -3775,7 +3792,7 @@ public sealed class OfflineRankingsService
         return false;
     }
 
-    private static string FoldFullWidth(string s)
+    internal static string FoldFullWidth(string s)
     {
         if (string.IsNullOrEmpty(s)) return string.Empty;
         var sb = new System.Text.StringBuilder(s.Length);
@@ -3788,13 +3805,13 @@ public sealed class OfflineRankingsService
         return sb.ToString();
     }
 
-    private static string NormalizeEastAsianForMatch(string? input)
+    internal static string NormalizeEastAsianForMatch(string? input)
     {
         if (string.IsNullOrWhiteSpace(input)) return string.Empty;
         return MetadataCleaner.NormalizeForMatch(FoldFullWidth(input));
     }
 
-    private static IEnumerable<string> ExtractBilingualArtistVariants(string rawArtist)
+    internal static IEnumerable<string> ExtractBilingualArtistVariants(string rawArtist)
     {
         if (string.IsNullOrWhiteSpace(rawArtist)) yield break;
         var folded = FoldFullWidth(rawArtist).Trim();
@@ -4239,7 +4256,143 @@ public sealed class OfflineRankingsService
         }
     }
 
-    private static string CleanTrackForChartMatch(string raw)
+    private void LoadOriconCharts(string path)
+    {
+        if (!File.Exists(path)) return;
+        try
+        {
+            var payload = JsonSerializer.Deserialize<OriconChartsOfflinePayload>(File.ReadAllText(path), JsonOpts);
+            if (payload == null) return;
+
+            if (payload.Albums != null)
+            {
+                _oriconAlbumUniqueCount = payload.Albums.Count;
+                foreach (var rec in payload.Albums)
+                {
+                    if (string.IsNullOrWhiteSpace(rec.Artist) || string.IsNullOrWhiteSpace(rec.Title)) continue;
+                    var aVars = ExpandRegionalAwardArtistVariants(rec.Artist, rec.ArtistAliases).ToList();
+                    var wVars = ExpandRegionalAwardWorkVariants(rec.Title, rec.TitleAliases, isAlbum: true).ToList();
+                    foreach (var av in aVars)
+                    {
+                        foreach (var wv in wVars)
+                            _oriconAlbums.Add(rec, av, wv);
+                    }
+                }
+            }
+
+            if (payload.Singles != null)
+            {
+                _oriconSingleUniqueCount = payload.Singles.Count;
+                foreach (var rec in payload.Singles)
+                {
+                    if (string.IsNullOrWhiteSpace(rec.Artist) || string.IsNullOrWhiteSpace(rec.Title)) continue;
+                    var aVars = ExpandRegionalAwardArtistVariants(rec.Artist, rec.ArtistAliases).ToList();
+                    var wVars = ExpandRegionalAwardWorkVariants(rec.Title, rec.TitleAliases, isAlbum: false).ToList();
+                    foreach (var av in aVars)
+                    {
+                        foreach (var wv in wVars)
+                            _oriconSingles.Add(rec, av, wv);
+                    }
+                }
+            }
+        }
+        catch (Exception ex)
+        {
+            System.Diagnostics.Debug.WriteLine($"[OfflineRankings] Failed to load Oricon charts: {ex.Message}");
+        }
+    }
+
+    public OriconNo1OfflineRecord? FindOriconAlbum(string artist, string album)
+    {
+        if (string.IsNullOrWhiteSpace(artist) || string.IsNullOrWhiteSpace(album)) return null;
+        var aVars = ExpandRegionalAwardArtistVariants(artist).ToList();
+        var wVars = ExpandRegionalAwardWorkVariants(album, null, isAlbum: true).ToList();
+        var matches = new List<OriconNo1OfflineRecord>();
+        var seen = new HashSet<OriconNo1OfflineRecord>(ReferenceEqualityComparer.Instance);
+        lock (_lock)
+        {
+            foreach (var av in aVars)
+            {
+                foreach (var wv in wVars)
+                {
+                    foreach (var hit in _oriconAlbums.FindAll(av, wv))
+                    {
+                        if (seen.Add(hit)) matches.Add(hit);
+                    }
+                }
+            }
+        }
+        if (matches.Count == 0) return null;
+        return matches
+            .OrderByDescending(m => m.WeeksAtNo1)
+            .ThenByDescending(m => m.PeakWeeklySales ?? 0)
+            .FirstOrDefault();
+    }
+
+    public OriconNo1OfflineRecord? FindOriconSingle(string artist, string track)
+    {
+        if (string.IsNullOrWhiteSpace(artist) || string.IsNullOrWhiteSpace(track)) return null;
+        var aVars = ExpandRegionalAwardArtistVariants(artist).ToList();
+        var wVars = ExpandRegionalAwardWorkVariants(track, null, isAlbum: false).ToList();
+        var matches = new List<OriconNo1OfflineRecord>();
+        var seen = new HashSet<OriconNo1OfflineRecord>(ReferenceEqualityComparer.Instance);
+        lock (_lock)
+        {
+            foreach (var av in aVars)
+            {
+                foreach (var wv in wVars)
+                {
+                    foreach (var hit in _oriconSingles.FindAll(av, wv))
+                    {
+                        if (seen.Add(hit)) matches.Add(hit);
+                    }
+                }
+            }
+        }
+        if (matches.Count == 0) return null;
+        return matches
+            .OrderByDescending(m => m.WeeksAtNo1)
+            .ThenByDescending(m => m.PeakWeeklySales ?? 0)
+            .FirstOrDefault();
+    }
+
+    public string? FindKnownMelonSongId(string artist, string track)
+    {
+        if (string.IsNullOrWhiteSpace(track)) return null;
+        var trackCands = new List<string> { FoldFullWidth(track) };
+        var cleanTrack = FoldFullWidth(CleanTrackForChartMatch(track));
+        if (!string.IsNullOrWhiteSpace(cleanTrack) && !trackCands.Contains(cleanTrack, StringComparer.OrdinalIgnoreCase))
+            trackCands.Add(cleanTrack);
+
+        var artistCands = ExtractBilingualArtistVariants(artist)
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToList();
+
+        var matches = new List<MelonOfflineRecord>();
+        var seen = new HashSet<MelonOfflineRecord>(ReferenceEqualityComparer.Instance);
+        lock (_lock)
+        {
+            foreach (var ac in artistCands)
+            {
+                foreach (var tc in trackCands)
+                {
+                    foreach (var m in _melonCharts.FindAll(ac, tc))
+                    {
+                        if (!string.IsNullOrWhiteSpace(m.SongId) && seen.Add(m))
+                            matches.Add(m);
+                    }
+                }
+            }
+        }
+
+        return matches
+            .OrderByDescending(m => m.TotalMonths)
+            .ThenBy(m => m.Peak > 0 ? m.Peak : 999)
+            .Select(m => m.SongId)
+            .FirstOrDefault();
+    }
+
+    internal static string CleanTrackForChartMatch(string raw)
     {
         if (string.IsNullOrWhiteSpace(raw)) return string.Empty;
         var s = Regex.Replace(raw, @"\s*[\(\[]\s*(?:feat\.?|ft\.?|featuring|with|remaster(?:ed)?|radio\s+edit|album\s+version|explicit|clean|bonus\s+track|from\s+""?[^)\]]+)[^\)\]]*[\)\]]", "", RegexOptions.IgnoreCase).Trim();

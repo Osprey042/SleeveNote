@@ -1,4 +1,4 @@
-param(
+﻿param(
     [string]$OutPath = (Join-Path (Split-Path $PSScriptRoot -Parent) 'Data\melon_charts.json'),
     [int]$YearEndFrom = 1990,
     [int]$YearEndTo = 2025

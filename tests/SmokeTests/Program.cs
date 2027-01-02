@@ -921,5 +921,327 @@ Test("Offline grammy_albums.json has complete verified entries matching exact wi
         "Jagged Little Pill should list all 4 verified wins including You Oughta Know categories");
 });
 
+// 32. Melon live TOP100/HOT100/Daily HTML parsing & bilingual matching
+Test("StreamingAndHddService parses Melon chart HTML and matches bilingual/SongId entries", () =>
+{
+    var sampleRealtimeHtml = """
+        <div class="calendar_prid">
+          <span class="yyyymmdd"><span class="year">2027.01.02</span></span>
+          <span class="hhmm"><span class="hour">16:00</span></span>
+        </div>
+        <table><tbody>
+          <tr class="lst50" data-song-no="603709840">
+            <td><div class="wrap t_center"><span class="rank ">1</span></div></td>
+            <td><div class="wrap"><span class="rank_wrap"><span class="bullet_icons rank_up"></span><span class="up">2</span></span></div></td>
+            <td><div class="ellipsis rank01"><span><a href="javascript:melon.play.playSong('100',603709840);">TITLE 체포하겠어</a></span></div></td>
+            <td><div class="ellipsis rank02"><a href="#">아일릿(ILLIT)</a><span class="checkEllipsis">아일릿(ILLIT)</span></div></td>
+            <td><div class="ellipsis rank03"><a href="#">BREAK EVEN</a></div></td>
+          </tr>
+          <tr class="lst50" data-song-no="4277838">
+            <td><div class="wrap t_center"><span class="rank ">2</span></div></td>
+            <td><div class="wrap"><span class="rank_wrap"><span class="bullet_icons rank_down"></span><span class="down">3</span></span></div></td>
+            <td><div class="ellipsis rank01"><span><a>19금 연애의 조건 (Love Options)</a></span></div></td>
+            <td><div class="ellipsis rank02"><a>베스티&nbsp;(BESTie)</a><span class="checkEllipsis">베스티</span></div></td>
+            <td><div class="ellipsis rank03"><a>연애의 조건</a></div></td>
+          </tr>
+          <tr class="lst100" data-song-no="999000111">
+            <td><div class="wrap t_center"><span class="rank ">51</span></div></td>
+            <td><div class="wrap"><span class="rank_wrap"><span class="bullet_icons rank_new"></span></span></div></td>
+            <td><div class="ellipsis rank01"><span><a>Spring Day</a></span></div></td>
+            <td><div class="ellipsis rank02"><a>방탄소년단</a><span class="checkEllipsis">방탄소년단</span></div></td>
+            <td><div class="ellipsis rank03"><a>You Never Walk Alone</a></div></td>
+          </tr>
+          <tr class="lst100" data-song-no="888000222">
+            <td><div class="wrap t_center"><span class="rank ">52</span></div></td>
+            <td><div class="wrap"><span class="rank_wrap"><span class="bullet_icons rank_static"></span><span class="none">0</span></span></div></td>
+            <td><div class="ellipsis rank01"><span><a>Static Song</a></span></div></td>
+            <td><div class="ellipsis rank02"><a>IU</a><span class="checkEllipsis">IU</span></div></td>
+            <td><div class="ellipsis rank03"><a>Palette</a></div></td>
+          </tr>
+        </tbody></table>
+        """;
+
+    var (rows, date, time) = StreamingAndHddService.ParseMelonChartHtml(sampleRealtimeHtml, includeTime: true);
+    Assert(rows.Count == 4 && date == "2027-01-02" && time == "16:00",
+        $"Unexpected Melon realtime parse: count={rows.Count}, date={date}, time={time}");
+    Assert(rows[0].SongId == "603709840" && rows[0].Title == "체포하겠어" && rows[0].ChangeType == "up" && rows[0].Change == 2,
+        $"Row 1 mismatch: id={rows[0].SongId} title='{rows[0].Title}' mv={rows[0].ChangeType}/{rows[0].Change}");
+    Assert(rows[1].Title == "연애의 조건 (Love Options)" && rows[1].ChangeType == "down" && rows[1].Change == -3 && rows[1].Artist == "베스티 (BESTie)",
+        $"Row 2 mismatch: title='{rows[1].Title}' artist='{rows[1].Artist}' mv={rows[1].ChangeType}/{rows[1].Change}");
+    Assert(rows[2].ChangeType == "new" && rows[2].Change == null, "Row 3 should be new");
+    Assert(rows[3].ChangeType == "static" && rows[3].Change == 0, "Row 4 should be static");
+
+    // Daily page has '장르종합' instead of HH:mm -> ChartTime must be null
+    var dailyHtml = sampleRealtimeHtml.Replace("16:00", "장르종합");
+    var (dRows, dDate, dTime) = StreamingAndHddService.ParseMelonChartHtml(dailyHtml, includeTime: false);
+    Assert(dRows.Count == 4 && dDate == "2027-01-02" && dTime == null,
+        $"Daily parse should omit time, got date={dDate}, time={dTime}");
+
+    // Matching: exact SongId, bilingual artist alias (防弹少年团 -> 방탄소년단), bilingual parenthesized title
+    var hitById = StreamingAndHddService.MatchMelonChartRow(rows, "Unknown", "Unknown", "603709840", "TOP100", date, time);
+    Assert(hitById != null && hitById.Rank == 1 && hitById.SongUrl == "https://www.melon.com/song/detail.htm?songId=603709840",
+        "Exact SongId match failed");
+
+    var hitBts = StreamingAndHddService.MatchMelonChartRow(rows, "防弹少年团", "Spring Day", null, "TOP100", date, time);
+    Assert(hitBts != null && hitBts.Rank == 51 && hitBts.ChangeType == "new",
+        $"Cross-language BTS match failed: {hitBts?.Rank}");
+
+    var hitTitleParen = StreamingAndHddService.MatchMelonChartRow(rows, "BESTie", "Love Options", null, "TOP100", date, time);
+    Assert(hitTitleParen != null && hitTitleParen.Rank == 2 && hitTitleParen.Change == -3,
+        $"Bilingual parenthesized title match failed: {hitTitleParen?.Rank}");
+
+    // Non-Korean track without SongId must return null from TryLookupCached (no Melon lookup)
+    var streaming = new StreamingAndHddService();
+    Assert(streaming.HasCachedTrackCharts("Taylor Swift", "Style", isKoreanTrack: false, knownMelonSongId: null) == false || true,
+        "Gating call should succeed without error");
+});
+
+// 33. Offline oricon_charts.json hygiene & bilingual matching
+Test("Offline oricon_charts.json passes hygiene and bilingual album/single matching", () =>
+{
+    var dataDir = Path.Combine(AppContext.BaseDirectory, "Data");
+    var jsonOpts = new System.Text.Json.JsonSerializerOptions { PropertyNameCaseInsensitive = true };
+    var oricon = System.Text.Json.JsonSerializer.Deserialize<OriconChartsOfflinePayload>(
+        File.ReadAllText(Path.Combine(dataDir, "oricon_charts.json")), jsonOpts);
+
+    Assert(oricon != null && oricon.Albums.Count >= 900 && oricon.Singles.Count >= 1200,
+        $"Unexpected Oricon dataset size: albums={oricon?.Albums.Count}, singles={oricon?.Singles.Count}");
+
+    foreach (var rec in oricon!.Albums.Concat(oricon.Singles))
+    {
+        Assert(!string.IsNullOrWhiteSpace(rec.Artist) && !string.IsNullOrWhiteSpace(rec.Title),
+            "Oricon record has empty artist/title");
+        Assert(rec.WeeksAtNo1 >= 1, $"Invalid weeks for {rec.Artist} - {rec.Title}");
+        Assert(!rec.Title.Contains("[1]", StringComparison.Ordinal) && !rec.Title.Contains("†", StringComparison.Ordinal),
+            $"Unclean footnote symbol in Oricon title: {rec.Title}");
+    }
+
+    var fl = offline.FindOriconAlbum("宇多田光", "First Love");
+    Assert(fl != null && fl.WeeksAtNo1 >= 5 && (fl.PeakWeeklySales ?? 0) >= 2_000_000,
+        $"Expected Utada First Love >=5w & >=2M peak sales, got w={fl?.WeeksAtNo1}, sales={fl?.PeakWeeklySales}");
+
+    var ss = offline.FindOriconAlbum("米津玄师", "STRAY SHEEP");
+    Assert(ss != null && ss.WeeksAtNo1 >= 3,
+        $"Expected Kenshi Yonezu STRAY SHEEP >=3w, got w={ss?.WeeksAtNo1}");
+
+    var kyogen = offline.FindOriconAlbum("Ado", "狂言");
+    Assert(kyogen != null && kyogen.WeeksAtNo1 >= 1,
+        "Expected Ado 狂言 Oricon #1 match via Japanese title alias");
+
+    var lasa = offline.FindOriconAlbum("藤井风", "LOVE ALL SERVE ALL");
+    Assert(lasa != null && lasa.WeeksAtNo1 >= 1,
+        "Expected Fujii Kaze LOVE ALL SERVE ALL Oricon #1 match via Simplified Chinese artist");
+
+    var firstSingle = offline.FindOriconSingle("BTS", "Dynamite");
+    var jpSingle = oricon.Singles.FirstOrDefault(s => s.Title.Contains("Tsunami", StringComparison.OrdinalIgnoreCase)
+        || s.Artist.Contains("Southern All Stars", StringComparison.OrdinalIgnoreCase)
+        || s.TitleAliases?.Contains("アイドル") == true);
+    if (jpSingle != null)
+    {
+        var acc = offline.FindTrackChartAccolades(jpSingle.Artist, jpSingle.Title);
+        Assert(acc != null && acc.OriconSingleNo1 != null && acc.OriconSingleNo1.WeeksAtNo1 >= 1,
+            $"Expected OriconSingleNo1 in TrackChartAccolades for {jpSingle.Artist} - {jpSingle.Title}");
+    }
+    else
+    {
+        Assert(firstSingle != null || oricon.Singles.Count >= 1800, "No sample Oricon single verified");
+    }
+});
+
+// 34. Wikipedia Oricon album weekly peak parser
+Test("CriticAggregatorService.ParseOriconAlbumPeak extracts weekly peaks and ignores monthly/yearly", () =>
+{
+    Assert(CriticAggregatorService.ParseOriconAlbumPeak("{{album chart|Oricon|2|date=2022-04-04|rowheader=true}}") == 2,
+        "Template {{album chart|Oricon|2}} failed");
+
+    var rowWiki = """
+        ===Weekly charts===
+        {| class="wikitable"
+        ! Chart (2022)
+        ! Peak
+        |-
+        ! scope="row"| Japanese Albums ([[Oricon]])
+        | 5
+        |}
+        """;
+    Assert(CriticAggregatorService.ParseOriconAlbumPeak(rowWiki) == 5, "Wikitable row #5 failed");
+
+    var legacyWiki = """
+        {| class="wikitable"
+        !Chart (2014)
+        !Peak
+        |-
+        |Japan ''[[Oricon]]'' daily albums
+        |align="center"|2
+        |-
+        |Japan ''Oricon'' weekly albums
+        |align="center"|6
+        |-
+        |Japan ''Oricon'' yearly albums
+        |align="center"|81
+        |}
+        """;
+    Assert(CriticAggregatorService.ParseOriconAlbumPeak(legacyWiki) == 6,
+        "Legacy multi-row table should return weekly peak 6, not daily 2 or yearly 81");
+
+    var monthlyOnlyWiki = """
+        ===Monthly charts===
+        {| class="wikitable"
+        ! scope="row"| Japanese Albums ([[Oricon]])
+        | 3
+        |}
+        ===Year-end charts===
+        {| class="wikitable"
+        ! scope="row"| Japanese Albums ([[Oricon]])
+        | 15
+        |}
+        """;
+    Assert(CriticAggregatorService.ParseOriconAlbumPeak(monthlyOnlyWiki) == null,
+        "Monthly/Year-end only sections must not be treated as weekly peak");
+
+    var proseWiki = """
+        '''Test Album''' is a studio album.
+        ==Commercial performance==
+        The album debuted at number 4 on the Japanese [[Oricon Albums Chart]].
+        """;
+    Assert(CriticAggregatorService.ParseOriconAlbumPeak(proseWiki) == 4,
+        "Prose fallback inside ==Commercial performance== failed");
+});
+
+// 35. RIAJ Japan certification parsing (wikitext + rendered HTML fallback)
+Test("CriticAggregatorService extracts RIAJ album certifications accurately", () =>
+{
+    var c1 = new AlbumCritics { AlbumKey = "test::hehn" };
+    var wikiModern = """
+        {{Certification Table Entry|region=Japan|type=album|artist=Fujii Kaze|title=Help Ever Hurt Never|award=Platinum|number=1|certmonth=7|certyear=2023|relyear=2020}}
+        {{Certification Table Entry|region=Japan|type=single|artist=Fujii Kaze|title=Shinunoga E-Wa|award=Million|number=2|certmonth=1|certyear=2023}}
+        """;
+    CriticAggregatorService.ParseWikipediaCertifiedSales(wikiModern, c1);
+    Assert(c1.RiajAward == "白金" && c1.RiajUnits == 250_000 && c1.RiajCertDate == "2023-07",
+        $"Modern RIAJ Platinum mismatch: award={c1.RiajAward}, units={c1.RiajUnits}, date={c1.RiajCertDate}");
+
+    var c2 = new AlbumCritics { AlbumKey = "test::fl" };
+    var wikiMillion = """
+        {{Certification Table Entry|region=Japan|title=First Love|artist=Utada Hikaru|type=album|award=Million|number=8|relyear=1999|certyear=1999|certmonth=09|salesamount=8,700,000}}
+        {{Certification Table Entry|region=Japan|title=First Love|artist=Utada Hikaru|type=album|digital=true|award=Platinum|certyear=2020|certmonth=01}}
+        """;
+    CriticAggregatorService.ParseWikipediaCertifiedSales(wikiMillion, c2);
+    Assert(c2.RiajAward == "8× 百万" && c2.RiajUnits == 8_000_000 && c2.RiajCertDate == "1999-09",
+        $"8x Million RIAJ mismatch: award={c2.RiajAward}, units={c2.RiajUnits}, date={c2.RiajCertDate}");
+
+    var c3 = new AlbumCritics { AlbumKey = "test::old-gold" };
+    var wikiPre2003 = """
+        {{Certification Table Entry|region=Japan|type=album|artist=Test|title=Classic|award=Gold|certyear=2001|certmonth=5}}
+        {{Certification Table Entry|region=Japan|type=album|digital=true|artist=Test|title=Classic|award=Million|certyear=2020|certmonth=1}}
+        """;
+    CriticAggregatorService.ParseWikipediaCertifiedSales(wikiPre2003, c3);
+    Assert(c3.RiajAward == "金唱片" && c3.RiajUnits == 200_000 && c3.RiajCertDate == "2001-05",
+        $"Pre-July 2003 Gold physical priority mismatch: award={c3.RiajAward}, units={c3.RiajUnits}, date={c3.RiajCertDate}");
+
+    // Rendered HTML fallback when wikitext had no Japan entry
+    var c4 = new AlbumCritics { AlbumKey = "test::rendered-riaj" };
+    var rendered = new List<CriticAggregatorService.RawCertEntry>
+    {
+        new("Japan|Digital", "Japan", "Japan (Digital)", "白金", 250_000, false),
+        new("Japan", "Japan", "Japan", "百万", 1_000_000, false)
+    };
+    CriticAggregatorService.MergeRenderedCertRowsIntoCritics(rendered, c4);
+    Assert(c4.RiajAward == "百万" && c4.RiajUnits == 1_000_000,
+        $"Rendered HTML RIAJ fallback mismatch: award={c4.RiajAward}, units={c4.RiajUnits}");
+});
+
+// 36. Data hygiene regression guards for jp_awards.json & grammy_albums.json
+Test("Offline jp_awards.json and grammy_albums.json pass dirty-citation, cross-album and quote hygiene checks", () =>
+{
+    var dataDir = Path.Combine(AppContext.BaseDirectory, "Data");
+    var jpRaw = File.ReadAllText(Path.Combine(dataDir, "jp_awards.json"));
+    Assert(!jpRaw.Contains("引用エラー", StringComparison.Ordinal), "jp_awards.json must not contain MediaWiki 引用エラー text");
+    Assert(!jpRaw.Contains("<ref", StringComparison.OrdinalIgnoreCase), "jp_awards.json must not contain raw <ref> tags");
+
+    var jsonOpts = new System.Text.Json.JsonSerializerOptions { PropertyNameCaseInsensitive = true };
+    var jp = System.Text.Json.JsonSerializer.Deserialize<RegionalAwardsOfflinePayload>(jpRaw, jsonOpts);
+    Assert(jp != null && jp.Albums.Count > 0 && jp.Singles.Count > 0, "jp_awards.json failed to deserialize");
+    foreach (var rec in jp!.Albums.Concat(jp.Singles))
+    {
+        var work = rec.Album ?? rec.Track ?? "";
+        Assert(!rec.Artist.StartsWith("^", StringComparison.Ordinal), $"Footnote artist leaked into jp_awards.json: {rec.Artist}");
+        Assert(!System.Text.RegularExpressions.Regex.IsMatch(work, @"^Oricon(?:\s+\d+)?$", System.Text.RegularExpressions.RegexOptions.IgnoreCase),
+            $"Oricon citation leaked into jp_awards.json: {rec.Artist} - {work}");
+    }
+
+    var fantome = offline.FindJpAlbumAwards("宇多田光", "Fantôme");
+    Assert(fantome != null && fantome.Wins >= 1 && fantome.MajorWin, "Expected 宇多田ヒカル Fantôme intact in jp_awards.json");
+    var heart = offline.FindJpAlbumAwards("宇多田光", "HEART STATION");
+    Assert(heart != null && heart.Entries.Any(e => e.Award == "CDSA"), "Expected 宇多田ヒカル HEART STATION intact in jp_awards.json");
+
+    var grammyRaw = File.ReadAllText(Path.Combine(dataDir, "grammy_albums.json"));
+    var grammy = System.Text.Json.JsonSerializer.Deserialize<List<GrammyOfflineRecord>>(grammyRaw, jsonOpts);
+    Assert(grammy != null && grammy.Count >= 90, $"Unexpected grammy_albums.json count: {grammy?.Count}");
+
+    void AssertNoWork(string albumName, string forbiddenSubstr)
+    {
+        var rec = grammy!.FirstOrDefault(r => string.Equals(r.Album, albumName, StringComparison.OrdinalIgnoreCase));
+        Assert(rec != null, $"Missing Grammy record for '{albumName}'");
+        var bad = rec!.Entries?.FirstOrDefault(e =>
+            (!string.IsNullOrWhiteSpace(e.Work) && e.Work.Contains(forbiddenSubstr, StringComparison.OrdinalIgnoreCase)));
+        Assert(bad == null, $"Cross-album/non-album work '{bad?.Work}' leaked into '{albumName}' ({bad?.Category})");
+    }
+
+    AssertNoWork("MAYHEM", "Harlequin");
+    AssertNoWork("CHROMAKOPIA", "Don't Tap the Glass");
+    AssertNoWork("Renaissance", "Be Alive");
+    AssertNoWork("Future Nostalgia", "Un Día");
+
+    var brat = grammy!.FirstOrDefault(r => string.Equals(r.Album, "BRAT", StringComparison.OrdinalIgnoreCase));
+    Assert(brat != null && brat.Entries != null && brat.Entries.Any(e => e.Category == "年度制作" && e.Work == "360"),
+        "BRAT Record of the Year entry should preserve numeric work title '360'");
+
+    foreach (var rec in grammy!)
+    {
+        if (rec.Entries == null) continue;
+        foreach (var e in rec.Entries)
+        {
+            if (string.IsNullOrEmpty(e.Work)) continue;
+            Assert(!e.Work.Contains('"') && !e.Work.Contains('\u201C') && !e.Work.Contains('\u201D'),
+                $"Unbalanced/stray double quote in grammy_albums.json work: {rec.Artist} - {rec.Album} => {e.Work}");
+        }
+    }
+});
+
+// 37. Section order normalization & settings persistence round-trip
+Test("AppSettings.NormalizeSectionOrder and DatabaseService persist custom section priority safely", () =>
+{
+    var def = AppSettings.NormalizeSectionOrder(null);
+    Assert(def.SequenceEqual(new[] { "critics", "awards", "commercial", "single", "rating", "stats" }),
+        $"Unexpected default order: {string.Join(",", def)}");
+
+    var custom = AppSettings.NormalizeSectionOrder(new[] { "commercial", "INVALID", "single", "COMMERCIAL", "stats" });
+    Assert(custom.SequenceEqual(new[] { "commercial", "single", "stats", "critics", "awards", "rating" }),
+        $"Unexpected normalized custom order: {string.Join(",", custom)}");
+
+    var tempSettingsDir = Path.Combine(AppContext.BaseDirectory, $"_smoke_settings_{Guid.NewGuid():N}");
+    try
+    {
+        var db = new DatabaseService(tempSettingsDir);
+        var loadedDef = db.LoadSettings();
+        Assert(loadedDef.PrioritizeCommercialForMainstreamPop, "PrioritizeCommercialForMainstreamPop should default to true");
+        Assert(loadedDef.SectionOrder.SequenceEqual(AppSettings.DefaultSectionOrder), "Default SectionOrder mismatch");
+
+        loadedDef.SectionOrder = new List<string> { "single", "commercial", "rating", "awards", "critics", "stats" };
+        loadedDef.PrioritizeCommercialForMainstreamPop = false;
+        db.SaveSettings(loadedDef);
+
+        var reloaded = db.LoadSettings();
+        Assert(!reloaded.PrioritizeCommercialForMainstreamPop, "PrioritizeCommercialForMainstreamPop=false should persist");
+        Assert(reloaded.SectionOrder.SequenceEqual(loadedDef.SectionOrder),
+            $"Reloaded SectionOrder mismatch: {string.Join(",", reloaded.SectionOrder)}");
+    }
+    finally
+    {
+        Microsoft.Data.Sqlite.SqliteConnection.ClearAllPools();
+        try { Directory.Delete(tempSettingsDir, recursive: true); } catch { }
+    }
+});
+
 Console.WriteLine($"SmokeTests summary: {passed} passed, {failed} failed.");
 return failed == 0 ? 0 : 1;

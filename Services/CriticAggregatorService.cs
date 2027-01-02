@@ -14,7 +14,7 @@ public sealed partial class CriticAggregatorService : IDisposable
     private readonly HttpClient _http;
     private readonly System.Collections.Concurrent.ConcurrentDictionary<string, List<RiaaAlbumOfflineRecord>> _liveRiaaCache = new(StringComparer.Ordinal);
 
-    public const int CurrentCacheSchemaVersion = 30;
+    public const int CurrentCacheSchemaVersion = 31;
 
     private static readonly SemaphoreSlim MbRateGate = new(1, 1);
     private static DateTime _lastMbRequestUtc = DateTime.MinValue;
@@ -264,6 +264,7 @@ public sealed partial class CriticAggregatorService : IDisposable
         var (primaryGenre, subgenres) = ResolveGenreHierarchy(enriched.Genre, rawGenresForMerge, offlineGenre);
         critics.PrimaryGenre = primaryGenre;
         critics.Subgenres = subgenres;
+        UpdateJapaneseAlbumFlag(critics, critics.MatchedArtist, critics.MatchedAlbumTitle);
 
         // 4.8 Non-destructive merge when upgrading a stale IsManualOverride entry to CurrentCacheSchemaVersion
         if (existingManual != null)
@@ -401,6 +402,7 @@ public sealed partial class CriticAggregatorService : IDisposable
         var (primaryGenre, subgenres) = ResolveGenreHierarchy(state.Genre, critics.Subgenres, offlineGenre);
         critics.PrimaryGenre = primaryGenre;
         critics.Subgenres = subgenres;
+        UpdateJapaneseAlbumFlag(critics, critics.MatchedArtist, critics.MatchedAlbumTitle);
         NormalizeAndSortYearEndLists(critics);
         return critics;
     }
@@ -441,6 +443,8 @@ public sealed partial class CriticAggregatorService : IDisposable
             critics.AotyUserRatingCount = null;
             critics.Bb200Run = null;
             critics.Bb200YearEndRanks.Clear();
+            critics.OriconWeeksAtNo1 = null;
+            critics.OriconPeakWeeklySales = null;
             critics.IfpiAlbumRanks.Clear();
             critics.CmCspcTotal = null;
             critics.CmPureSales = null;
@@ -706,6 +710,15 @@ public sealed partial class CriticAggregatorService : IDisposable
                 critics.Billboard200WeeksAtNo1 = bbRun.WeeksAtNo1 > 0 ? bbRun.WeeksAtNo1 : null;
             }
 
+            var oricon = _offline.FindOriconAlbum(artist, cand);
+            if (oricon != null)
+            {
+                critics.OriconPeak = 1;
+                critics.OriconWeeksAtNo1 = oricon.WeeksAtNo1 > 0 ? oricon.WeeksAtNo1 : (critics.OriconWeeksAtNo1 ?? 1);
+                if (oricon.PeakWeeklySales is > 0)
+                    critics.OriconPeakWeeklySales = Math.Max(critics.OriconPeakWeeklySales ?? 0, oricon.PeakWeeklySales.Value);
+            }
+
             var cm = _offline.FindCmSales(artist, cand);
             if (cm != null && (critics.CmCspcTotal == null || critics.CmPureSales == null))
             {
@@ -747,6 +760,7 @@ public sealed partial class CriticAggregatorService : IDisposable
         }
 
         ReconcileRiaaIntoCertifiedSales(critics);
+        UpdateJapaneseAlbumFlag(critics, artist, album);
 
         NormalizeAndSortYearEndLists(critics);
 
@@ -764,6 +778,15 @@ public sealed partial class CriticAggregatorService : IDisposable
                 critics.RiaaUrl = $"https://www.riaa.com/gold-platinum/?tab_active=default-award&ar={Uri.EscapeDataString(primaryArtist)}&ti={Uri.EscapeDataString(primaryAlbum)}&format=Album&adv=SEARCH";
             }
         }
+    }
+
+    private void UpdateJapaneseAlbumFlag(AlbumCritics critics, string artist, string album)
+    {
+        bool isJp = _offline.DetectTrackEastAsianLanguage(artist, album, string.Empty, critics.PrimaryGenre).IsJapanese
+            || (critics.JpAwardWins ?? 0) > 0
+            || (critics.JpAwardNominations ?? 0) > 0
+            || (critics.JpAwardEntries != null && critics.JpAwardEntries.Count > 0);
+        critics.IsJapaneseAlbum = isJp;
     }
 
     private static string LocalizeRiaaAward(string rawAward, long units)
@@ -1332,24 +1355,26 @@ public sealed partial class CriticAggregatorService : IDisposable
             searchAlbum = searchAlbum.Split(" / ")[0].Trim();
         }
 
+        var globalArtist = OfflineRankingsService.ResolvePreferredGlobalArtistName(critics.MatchedArtist);
         if (!string.IsNullOrWhiteSpace(manualQuery))
         {
             searchQueries.Add(manualQuery.Trim());
         }
         else
         {
-            searchQueries.Add($"\"{searchAlbum}\" \"{critics.MatchedArtist}\" album");
-            searchQueries.Add($"{searchAlbum} {critics.MatchedArtist} album");
+            searchQueries.Add($"\"{searchAlbum}\" \"{globalArtist}\" album");
+            searchQueries.Add($"{searchAlbum} {globalArtist} album");
+            searchQueries.Add($"{searchAlbum} {globalArtist}");
             if (searchAlbum != critics.MatchedAlbumTitle)
             {
-                searchQueries.Add($"{critics.MatchedAlbumTitle} {critics.MatchedArtist} album");
+                searchQueries.Add($"{critics.MatchedAlbumTitle} {globalArtist} album");
             }
         }
 
         string? selectedTitle = null;
         var runnerUpTitles = new List<(string Title, int Score)>();
         var normAlbum = MetadataCleaner.NormalizeForMatch(searchAlbum);
-        var normArtist = MetadataCleaner.NormalizeForMatch(critics.MatchedArtist);
+        var normArtist = MetadataCleaner.NormalizeForMatch(globalArtist);
         var albumTokens = normAlbum.Split(' ', StringSplitOptions.RemoveEmptyEntries).Where(w => w.Length >= 2).ToArray();
 
         foreach (var q in searchQueries)
@@ -1416,8 +1441,9 @@ public sealed partial class CriticAggregatorService : IDisposable
                     else score += 3;
                 }
 
-                if (lowerTitle.Contains("album")) score += 5;
-                if (lowerSnippet.Contains("studio album") || lowerSnippet.Contains("debut album") || lowerSnippet.Contains("album by")) score += 4;
+                if (lowerTitle.Contains("album") || lowerTitle.Contains("(ep)")) score += 5;
+                if (lowerSnippet.Contains("studio album") || lowerSnippet.Contains("debut album") || lowerSnippet.Contains("album by")
+                    || lowerSnippet.Contains("extended play") || lowerSnippet.Contains("ep by")) score += 4;
                 if (!string.IsNullOrEmpty(normArtist) && (MetadataCleaner.NormalizeForMatch(title).Contains(normArtist) || MetadataCleaner.NormalizeForMatch(snippet).Contains(normArtist)))
                     score += 4;
 
@@ -1788,9 +1814,10 @@ public sealed partial class CriticAggregatorService : IDisposable
             }
         }
 
-        // 4. Billboard 200 Peak Position & Peak Single-Week Units
+        // 4. Billboard 200 Peak Position, Peak Single-Week Units & Oricon Weekly Album Peak
         critics.Billboard200Peak ??= ParseBillboard200Peak(wiki);
         ParseBillboard200PeakWeekUnits(wiki, critics);
+        critics.OriconPeak ??= ParseOriconAlbumPeak(wiki);
 
         // 4.5 Prose fallback for Slant Magazine
         if (critics.SlantScore == null)
@@ -1900,10 +1927,32 @@ public sealed partial class CriticAggregatorService : IDisposable
         return s;
     }
 
-    private static string FormatCertAwardZh(string rawAward, int mult = 1, bool fromSalesOnly = false)
+    internal static string FormatRiajAwardZh(string rawAward, int mult = 1)
+    {
+        if (string.IsNullOrWhiteSpace(rawAward)) return string.Empty;
+        var aw = rawAward.ToLowerInvariant();
+        var xm = Regex.Match(aw, @"(\d+)\s*[×x]");
+        if (xm.Success && int.TryParse(xm.Groups[1].Value, out var parsed) && parsed >= 1)
+            mult = parsed;
+
+        if (aw.Contains("million") || aw.Contains("diamond"))
+            return mult > 1 ? $"{mult}× 百万" : "百万";
+        if (aw.Contains("platinum"))
+            return mult > 1 ? $"{mult}× 白金" : "白金";
+        if (aw.Contains("gold"))
+            return mult > 1 ? $"{mult}× 金唱片" : "金唱片";
+        return string.Empty;
+    }
+
+    private static string FormatCertAwardZh(string rawAward, int mult = 1, bool fromSalesOnly = false, bool isJapan = false)
     {
         if (fromSalesOnly || string.IsNullOrWhiteSpace(rawAward) || rawAward is "—" or "-" or "–")
             return "实销";
+        if (isJapan)
+        {
+            var riajLabel = FormatRiajAwardZh(rawAward, mult);
+            if (!string.IsNullOrEmpty(riajLabel)) return riajLabel;
+        }
         var aw = rawAward.ToLowerInvariant();
         var xm = Regex.Match(aw, @"(\d+)\s*[×x]");
         if (xm.Success && int.TryParse(xm.Groups[1].Value, out var parsed) && parsed >= 1)
@@ -1985,18 +2034,32 @@ public sealed partial class CriticAggregatorService : IDisposable
         }
     }
 
+    internal sealed record RawRiajCert(string AwardLabel, long Units, string? CertDate);
+
     internal static void ParseWikipediaCertifiedSales(string wiki, AlbumCritics critics)
     {
-        var entries = ParseWikipediaCertifiedSalesFromWikitext(wiki, out var usAward, out var usReportedSales);
+        var entries = ParseWikipediaCertifiedSalesFromWikitext(wiki, out var usAward, out var usReportedSales, out var riaj);
         if (usReportedSales is >= 10_000) critics.UsReportedSales = usReportedSales;
+        if (riaj != null && (critics.RiajUnits == null || riaj.Units >= critics.RiajUnits.Value))
+        {
+            critics.RiajAward = riaj.AwardLabel;
+            critics.RiajUnits = riaj.Units;
+            critics.RiajCertDate = riaj.CertDate ?? critics.RiajCertDate;
+        }
         FinalizeCertSales(entries, usAward, critics);
     }
 
     internal static Dictionary<string, RawCertEntry> ParseWikipediaCertifiedSalesFromWikitext(string wiki, out string? usAward, out long? usReportedSales)
+        => ParseWikipediaCertifiedSalesFromWikitext(wiki, out usAward, out usReportedSales, out _);
+
+    internal static Dictionary<string, RawCertEntry> ParseWikipediaCertifiedSalesFromWikitext(string wiki, out string? usAward, out long? usReportedSales, out RawRiajCert? riajCert)
     {
         var map = new Dictionary<string, RawCertEntry>(StringComparer.OrdinalIgnoreCase);
         usAward = null;
         usReportedSales = null;
+        riajCert = null;
+        RawRiajCert? bestRiajPhysical = null;
+        RawRiajCert? bestRiajDigital = null;
         if (string.IsNullOrWhiteSpace(wiki)) return map;
 
         int pos = 0;
@@ -2024,7 +2087,8 @@ public sealed partial class CriticAggregatorService : IDisposable
             var noteVal = GetTemplateParam(entry, "note");
             var digitalVal = GetTemplateParam(entry, "digital");
             bool isDigital = string.Equals(digitalVal, "true", StringComparison.OrdinalIgnoreCase)
-                || string.Equals(digitalVal, "yes", StringComparison.OrdinalIgnoreCase);
+                || string.Equals(digitalVal, "yes", StringComparison.OrdinalIgnoreCase)
+                || (!string.IsNullOrWhiteSpace(noteVal) && noteVal.Contains("digital", StringComparison.OrdinalIgnoreCase));
             var edTag = NormalizeEditionTag(noteVal, isDigital);
             var key = string.IsNullOrEmpty(edTag) ? region : $"{region}|{edTag}";
             var regionLabel = string.IsNullOrEmpty(edTag) ? region : $"{region} ({edTag})";
@@ -2037,8 +2101,57 @@ public sealed partial class CriticAggregatorService : IDisposable
                 mult = parsedNum;
             }
 
+            bool isJapan = region.Equals("Japan", StringComparison.OrdinalIgnoreCase);
+            int? certYear = null;
+            int? certMonth = null;
+            if (isJapan)
+            {
+                var cyStr = GetTemplateParam(entry, "certyear")?.Trim();
+                var cmStr = GetTemplateParam(entry, "certmonth")?.Trim();
+                if (int.TryParse(cyStr, out var cy) && cy is >= 1989 and <= 2035) certYear = cy;
+                if (int.TryParse(cmStr, out var cm) && cm is >= 1 and <= 12) certMonth = cm;
+            }
+
             long units = 0;
-            if (AlbumCertThresholds.TryGetValue(region, out var th) && !string.IsNullOrWhiteSpace(award))
+            if (isJapan && !string.IsNullOrWhiteSpace(award))
+            {
+                var aw = award.ToLowerInvariant();
+                bool isPreJuly2003 = certYear.HasValue && (certYear.Value < 2003 || (certYear.Value == 2003 && certMonth.HasValue && certMonth.Value < 7));
+                long riajGold = isPreJuly2003 ? 200_000 : 100_000;
+                long riajPlat = isPreJuly2003 ? 400_000 : 250_000;
+                long riajMill = 1_000_000;
+                long riajUnits = 0;
+                if (aw.Contains("million") || aw.Contains("diamond"))
+                    riajUnits = riajMill * mult;
+                else if (aw.Contains("platinum"))
+                    riajUnits = riajPlat * mult;
+                else if (aw.Contains("gold"))
+                    riajUnits = riajGold * mult;
+
+                if (riajUnits > 0)
+                {
+                    units = riajUnits;
+                    var riajAwardLabel = FormatRiajAwardZh(award, mult);
+                    if (!string.IsNullOrEmpty(riajAwardLabel))
+                    {
+                        string? certDate = certYear.HasValue
+                            ? (certMonth.HasValue ? $"{certYear.Value:D4}-{certMonth.Value:D2}" : $"{certYear.Value:D4}")
+                            : null;
+                        var candidateRiaj = new RawRiajCert(riajAwardLabel, riajUnits, certDate);
+                        if (isDigital)
+                        {
+                            if (bestRiajDigital == null || riajUnits > bestRiajDigital.Units)
+                                bestRiajDigital = candidateRiaj;
+                        }
+                        else
+                        {
+                            if (bestRiajPhysical == null || riajUnits > bestRiajPhysical.Units)
+                                bestRiajPhysical = candidateRiaj;
+                        }
+                    }
+                }
+            }
+            else if (AlbumCertThresholds.TryGetValue(region, out var th) && !string.IsNullOrWhiteSpace(award))
             {
                 var aw = award.ToLowerInvariant();
                 if (aw.Contains("diamond") && aw.Contains("platinum") && th.Diamond > 0)
@@ -2071,7 +2184,7 @@ public sealed partial class CriticAggregatorService : IDisposable
                 }
             }
 
-            var awardLabel = FormatCertAwardZh(award, mult, string.IsNullOrWhiteSpace(award));
+            var awardLabel = FormatCertAwardZh(award, mult, string.IsNullOrWhiteSpace(award), isJapan);
             bool isUs = region.Equals("United States", StringComparison.OrdinalIgnoreCase) && string.IsNullOrEmpty(edTag);
             if (isUs && reportedSalesUnits >= 10_000)
             {
@@ -2089,6 +2202,7 @@ public sealed partial class CriticAggregatorService : IDisposable
             }
         }
 
+        riajCert = bestRiajPhysical ?? bestRiajDigital;
         return map;
     }
 
@@ -2222,7 +2336,7 @@ public sealed partial class CriticAggregatorService : IDisposable
 
                 var key = string.IsNullOrEmpty(edNote) ? regionBase : $"{regionBase}|{edNote}";
                 var regionLabel = string.IsNullOrEmpty(edNote) ? regionBase : $"{regionBase} ({edNote})";
-                var awardLabel = FormatCertAwardZh(c1Raw, 1, string.IsNullOrWhiteSpace(c1Raw) || c1Raw is "—" or "-" or "–");
+                var awardLabel = FormatCertAwardZh(c1Raw, 1, string.IsNullOrWhiteSpace(c1Raw) || c1Raw is "—" or "-" or "–", regionBase.Equals("Japan", StringComparison.OrdinalIgnoreCase));
                 bool isUs = regionBase.Equals("United States", StringComparison.OrdinalIgnoreCase) && string.IsNullOrEmpty(edNote);
 
                 results.Add(new RawCertEntry(key, regionBase, regionLabel, awardLabel, maxUnits, isUs));
@@ -2274,6 +2388,20 @@ public sealed partial class CriticAggregatorService : IDisposable
         }
 
         FinalizeCertSales(merged, usAward, critics);
+
+        if (critics.RiajUnits == null)
+        {
+            var jpRow = renderedRows
+                .Where(r => r.RegionBase.Equals("Japan", StringComparison.OrdinalIgnoreCase) && r.AwardLabel != "实销" && r.Units > 0)
+                .OrderBy(r => r.RegionLabel.Contains("Digital", StringComparison.OrdinalIgnoreCase) ? 1 : 0)
+                .ThenByDescending(r => r.Units)
+                .FirstOrDefault();
+            if (jpRow != null)
+            {
+                critics.RiajAward = jpRow.AwardLabel.Replace("钻石", "百万");
+                critics.RiajUnits = jpRow.Units;
+            }
+        }
     }
 
     private static string? GetTemplateParam(string template, string paramName)
@@ -2888,6 +3016,83 @@ public sealed partial class CriticAggregatorService : IDisposable
         if (ten.HasValue)
         {
             return Math.Round(ten.Value, MidpointRounding.AwayFromZero) / 2.0;
+        }
+
+        return null;
+    }
+
+    internal static int? ParseOriconAlbumPeak(string wiki)
+    {
+        if (string.IsNullOrWhiteSpace(wiki)) return null;
+
+        // Strip HTML comments and <ref> citations before scanning chart templates/tables
+        var clean = Regex.Replace(wiki, @"<!--[\s\S]*?-->|<ref\b[^>]*>[\s\S]*?</ref>|<ref\b[^/>]*/>", "", RegexOptions.IgnoreCase);
+
+        string weeklyScope = clean;
+        var cutMatch = Regex.Match(clean, @"^==+?\s*(?:Monthly\s+charts|Year-end\s+charts|Decade-end\s+charts|All-time\s+charts)\s*==+?", RegexOptions.IgnoreCase | RegexOptions.Multiline);
+        if (cutMatch.Success)
+        {
+            weeklyScope = clean[..cutMatch.Index];
+        }
+
+        // Pattern 1: {{Album chart|Oricon|2|...}} or {{Album chart|Japan|2|...}}
+        var tmpl = Regex.Match(weeklyScope, @"\{\{\s*Album chart\s*\|\s*(?:Oricon|Japan)\s*\|\s*(\d{1,3})\b", RegexOptions.IgnoreCase);
+        if (tmpl.Success && int.TryParse(tmpl.Groups[1].Value, out var peak1) && peak1 is >= 1 and <= 300)
+            return peak1;
+
+        // Pattern 2: Wikitable weekly row for Oricon physical albums (reject daily/monthly/yearly/digital/combined/western/international)
+        foreach (Match rowM in Regex.Matches(weeklyScope, @"(?:^|\n)[!|][^\r\n]*Oricon[^\r\n]*\r?\n\s*\|(?:[^\r\n|]*\|)?\s*(\d{1,3})\b", RegexOptions.IgnoreCase))
+        {
+            var headerLine = rowM.Value.TrimStart('\r', '\n').Split('\n')[0].Trim();
+            if (Regex.IsMatch(headerLine, @"\b(?:daily|monthly|yearly|year-end|digital|combined|western|international|single|singles|dvd|blu-ray|video)\b", RegexOptions.IgnoreCase))
+                continue;
+
+            bool matchesPhysical =
+                Regex.IsMatch(headerLine, @"Japanese\s+(?:Weekly\s+)?(?:Albums|LPs)\s*\([^)]*Oricon[^)]*\)", RegexOptions.IgnoreCase)
+                || Regex.IsMatch(headerLine, @"Japan(?:ese)?\s+(?:''|\[\[)*Oricon(?:\]\]|'')*\s+weekly\s+albums", RegexOptions.IgnoreCase)
+                || Regex.IsMatch(headerLine, @"Japan\s*\([^)]*Oricon[^)]*\)", RegexOptions.IgnoreCase);
+            if (!matchesPhysical) continue;
+
+            if (int.TryParse(rowM.Groups[1].Value, out var peak2) && peak2 is >= 1 and <= 300)
+                return peak2;
+        }
+
+        // Pattern 3: Combined Albums fallback when no physical row exists
+        var comb = Regex.Match(weeklyScope, @"Japanese\s+Combined\s+Albums\s*\([^)]*Oricon[^)]*\)[^\r\n]*\r?\n\s*\|(?:[^\r\n|]*\|)?\s*(\d{1,3})\b", RegexOptions.IgnoreCase);
+        if (comb.Success && int.TryParse(comb.Groups[1].Value, out var peak3) && peak3 is >= 1 and <= 300)
+            return peak3;
+
+        // Pattern 4: Prose fallback strictly inside lead section, ==Charts==, or ==Commercial performance==
+        var wordToNum = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase)
+        {
+            ["one"] = 1, ["two"] = 2, ["three"] = 3, ["four"] = 4, ["five"] = 5,
+            ["six"] = 6, ["seven"] = 7, ["eight"] = 8, ["nine"] = 9, ["ten"] = 10
+        };
+        var proseSections = new List<string>();
+        var firstH2 = Regex.Match(clean, @"^==[^=]", RegexOptions.Multiline);
+        proseSections.Add(firstH2.Success ? clean[..firstH2.Index] : clean);
+        var secs = Regex.Matches(clean, @"^==+?\s*([^\r\n=]+?)\s*==+?", RegexOptions.Multiline);
+        for (int i = 0; i < secs.Count; i++)
+        {
+            var title = secs[i].Groups[1].Value.Trim();
+            if (!Regex.IsMatch(title, @"^(?:charts?|commercial\s+performance|sales|chart\s+performance)$", RegexOptions.IgnoreCase))
+                continue;
+            int start = secs[i].Index + secs[i].Length;
+            int end = (i + 1 < secs.Count) ? secs[i + 1].Index : clean.Length;
+            if (end > start) proseSections.Add(clean[start..end]);
+        }
+
+        foreach (var sec in proseSections)
+        {
+            var plainSec = Regex.Replace(sec, @"\[\[(?:[^|\]]*\|)?([^\]]+)\]\]", "$1").Replace("''", "");
+            foreach (Match pm in Regex.Matches(plainSec, @"(?:debuted|peaked|reached|entered|charted)\s+at\s+(?:number\s+|#)(one|two|three|four|five|six|seven|eight|nine|ten|\d{1,3})\s+on\s+(?:the\s+)?(?:Japanese\s+)?Oricon(?:'s)?\s+(?:Weekly\s+)?Albums?\s+Chart", RegexOptions.IgnoreCase))
+            {
+                if (Regex.IsMatch(pm.Value, @"\b(?:daily|monthly|year-end|yearly)\b", RegexOptions.IgnoreCase))
+                    continue;
+                var tok = pm.Groups[1].Value;
+                if (wordToNum.TryGetValue(tok, out var wn)) return wn;
+                if (int.TryParse(tok, out var pn) && pn is >= 1 and <= 300) return pn;
+            }
         }
 
         return null;

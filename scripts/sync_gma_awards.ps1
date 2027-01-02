@@ -17,7 +17,7 @@ if ([string]::IsNullOrWhiteSpace($OutPath)) {
     $OutPath = Join-Path $scriptDir "..\Data\gma_albums.json"
 }
 
-$UserAgent = "SleeveNote/1.5.3 (https://github.com/Osprey042/SleeveNote; data-sync)"
+$UserAgent = "SleeveNote/1.6.0 (https://github.com/Osprey042/SleeveNote; data-sync)"
 
 # Load Windows native Traditional->Simplified helper as belt-and-suspenders for any residual traditional chars
 Add-Type -TypeDefinition @"

@@ -648,6 +648,14 @@ html, body {
   gap: 20px;
 }
 
+.active-view > #demoBanner {
+  order: 0;
+}
+
+.active-view > .hero-stage {
+  order: 1;
+}
+
 /* Demo banner */
 .demo-banner {
   display: flex;
@@ -2880,6 +2888,100 @@ body[data-theme="light"] .import-bar select option {
 .inline-form .pill-btn {
   padding: 6px 14px;
   font-size: 12.5px;
+}
+
+/* Section priority order editor */
+.section-order-list {
+  display: flex;
+  flex-direction: column;
+  background: var(--group-bg);
+  border-radius: 12px;
+  overflow: hidden;
+}
+
+.section-order-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 7px 10px;
+  border-top: 1px solid var(--sep);
+  transition: background 0.14s ease;
+}
+
+.section-order-item:first-child {
+  border-top: none;
+}
+
+.section-order-item:hover {
+  background: var(--group-hover);
+}
+
+.section-order-info {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  min-width: 0;
+}
+
+.section-order-rank {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  border-radius: 999px;
+  font-size: 10.5px;
+  font-weight: 600;
+  color: var(--label-2);
+  background: var(--sep);
+  flex-shrink: 0;
+}
+
+.section-order-name {
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--label);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.section-order-btns {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+.order-move-btn {
+  width: 24px;
+  height: 22px;
+  border: none;
+  border-radius: 6px;
+  background: var(--sep);
+  color: var(--label);
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition: background 0.14s ease, opacity 0.14s ease;
+}
+
+.order-move-btn:hover:not(:disabled) {
+  background: var(--group-hover);
+}
+
+.order-move-btn:disabled {
+  opacity: 0.28;
+  cursor: default;
+}
+
+.compact-toggle-group {
+  margin-top: 8px;
 }
 
 /* Toast */

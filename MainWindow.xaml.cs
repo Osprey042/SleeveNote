@@ -289,18 +289,25 @@ public partial class MainWindow : Window
             return;
         }
 
-        // Instant 0ms live metrics lookup from in-memory Kworb/HDD/UK/SpotifyDaily caches on track switch
+        // Instant 0ms live metrics lookup from in-memory Kworb/HDD/UK/SpotifyDaily/Melon caches on track switch
+        var effectiveGenre = !string.IsNullOrWhiteSpace(incoming.Genre)
+            ? incoming.Genre
+            : _currentCritics?.PrimaryGenre;
         var offlineTrackAccolades = !string.IsNullOrWhiteSpace(incoming.Title)
-            ? _offline.FindTrackChartAccolades(incoming.Artist, incoming.Title)
+            ? _offline.FindTrackChartAccolades(incoming.Artist, incoming.Title, incoming.Album, effectiveGenre)
+            : null;
+        var (isKoreanTrack, _) = _offline.DetectTrackEastAsianLanguage(incoming.Artist, incoming.Album, incoming.Title, effectiveGenre);
+        var knownMelonSongId = !string.IsNullOrWhiteSpace(incoming.Title)
+            ? _offline.FindKnownMelonSongId(incoming.Artist, incoming.Title)
             : null;
         var knownSpoTrackId = offlineTrackAccolades?.SpotifyDaily?.TrackId;
-        var cachedLive = _streamingHdd.TryLookupCached(incoming.Artist, incoming.Album, incoming.Title, _currentCritics?.WikipediaTitle, knownSpoTrackId);
+        var cachedLive = _streamingHdd.TryLookupCached(incoming.Artist, incoming.Album, incoming.Title, _currentCritics?.WikipediaTitle, knownSpoTrackId, isKoreanTrack, knownMelonSongId);
         _currentLiveMetrics = cachedLive;
         bool needLiveFetch = cachedLive == null
             || cachedLive.Spotify == null
             || (!string.IsNullOrWhiteSpace(incoming.Title)
                 && (cachedLive.Spotify.TrackStreams == null
-                    || !_streamingHdd.HasCachedTrackCharts(incoming.Artist, incoming.Title, knownSpoTrackId)));
+                    || !_streamingHdd.HasCachedTrackCharts(incoming.Artist, incoming.Title, knownSpoTrackId, isKoreanTrack, knownMelonSongId)));
 
         bool hasAlbumKey = !string.IsNullOrWhiteSpace(incoming.AlbumKey);
         bool canReverseLookupAlbum = !hasAlbumKey
@@ -377,10 +384,17 @@ public partial class MainWindow : Window
                 var wikiTitle = !string.IsNullOrWhiteSpace(wikipediaTitle)
                     ? wikipediaTitle
                     : _currentCritics?.WikipediaTitle;
+                var effectiveGenre = !string.IsNullOrWhiteSpace(targetState.Genre)
+                    ? targetState.Genre
+                    : _currentCritics?.PrimaryGenre;
+                var (isKoreanTrack, _) = _offline.DetectTrackEastAsianLanguage(targetState.Artist, targetState.Album, targetState.Title, effectiveGenre);
+                var knownMelonSongId = !string.IsNullOrWhiteSpace(targetState.Title)
+                    ? _offline.FindKnownMelonSongId(targetState.Artist, targetState.Title)
+                    : null;
                 var knownSpoTrackId = !string.IsNullOrWhiteSpace(targetState.Title)
                     ? _offline.FindSpotifyDailySummary(targetState.Artist, targetState.Title)?.TrackId
                     : null;
-                var live = await _streamingHdd.FetchAsync(targetState.Artist, targetState.Album, targetState.Title, wikiTitle, knownSpoTrackId, cts.Token);
+                var live = await _streamingHdd.FetchAsync(targetState.Artist, targetState.Album, targetState.Title, wikiTitle, knownSpoTrackId, cts.Token, isKoreanTrack, knownMelonSongId);
                 if (cts.Token.IsCancellationRequested) return;
                 if (live == null) return;
 
@@ -490,10 +504,20 @@ public partial class MainWindow : Window
                     bool sameTrackLiveInFlight = !string.IsNullOrWhiteSpace(cur.TrackKey)
                         && string.Equals(_liveMetricsInFlightTrackKey, cur.TrackKey, StringComparison.Ordinal);
 
-                    if ((albumNewlyResolved || (wikiAddsNewAlbumTitle && !sameTrackLiveInFlight) || (!sameTrackLiveInFlight && !string.IsNullOrWhiteSpace(critics.WikipediaTitle)))
-                        && (_currentLiveMetrics == null
-                            || _currentLiveMetrics.Spotify == null
-                            || _currentLiveMetrics.Spotify.AlbumStreams == null))
+                    var postGenre = !string.IsNullOrWhiteSpace(cur.Genre) ? cur.Genre : critics.PrimaryGenre;
+                    var (postIsKorean, _) = _offline.DetectTrackEastAsianLanguage(cur.Artist, cur.Album, cur.Title, postGenre);
+                    var postMelonId = !string.IsNullOrWhiteSpace(cur.Title) ? _offline.FindKnownMelonSongId(cur.Artist, cur.Title) : null;
+                    var postSpoId = !string.IsNullOrWhiteSpace(cur.Title) ? _offline.FindSpotifyDailySummary(cur.Artist, cur.Title)?.TrackId : null;
+                    bool needMelonAfterGenre = !sameTrackLiveInFlight
+                        && postIsKorean
+                        && !string.IsNullOrWhiteSpace(cur.Title)
+                        && !_streamingHdd.HasCachedTrackCharts(cur.Artist, cur.Title, postSpoId, isKoreanTrack: true, knownMelonSongId: postMelonId);
+
+                    if (needMelonAfterGenre
+                        || ((albumNewlyResolved || (wikiAddsNewAlbumTitle && !sameTrackLiveInFlight) || (!sameTrackLiveInFlight && !string.IsNullOrWhiteSpace(critics.WikipediaTitle)))
+                            && (_currentLiveMetrics == null
+                                || _currentLiveMetrics.Spotify == null
+                                || _currentLiveMetrics.Spotify.AlbumStreams == null)))
                     {
                         ScheduleLiveMetricsFetch(cur, delayMs: 100, wikipediaTitle: critics.WikipediaTitle);
                     }
@@ -1250,6 +1274,7 @@ public partial class MainWindow : Window
         if (updated == null) return;
 
         updated.Thresholds ??= new DisplayThresholds();
+        updated.SectionOrder = AppSettings.NormalizeSectionOrder(updated.SectionOrder);
         _settings = updated;
         _db.SaveSettings(_settings);
         ApplyLaunchAtStartup(_settings.LaunchAtStartup);

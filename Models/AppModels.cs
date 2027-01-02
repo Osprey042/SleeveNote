@@ -94,6 +94,15 @@ public sealed class AlbumCritics
     public Bb200ChartRun? Bb200Run { get; set; }
     public List<BbYearEndRankItem> Bb200YearEndRanks { get; set; } = new();
 
+    // 8.1 Oricon Weekly Albums Chart & RIAJ Japan Certification
+    public int? OriconPeak { get; set; }
+    public int? OriconWeeksAtNo1 { get; set; }
+    public long? OriconPeakWeeklySales { get; set; }
+    public string? RiajAward { get; set; }
+    public long? RiajUnits { get; set; }
+    public string? RiajCertDate { get; set; }
+    public bool IsJapaneseAlbum { get; set; }
+
     // 8.2 IFPI Official Global Album Year-End Ranks
     public List<IfpiAlbumRankEntry> IfpiAlbumRanks { get; set; } = new();
 
@@ -191,6 +200,20 @@ public sealed class HddYtdMetrics
     public string? ChartDate { get; set; }
 }
 
+public sealed class MelonLiveRankMetrics
+{
+    public string ChartType { get; set; } = "TOP100"; // "TOP100", "HOT100", or "DAILY"
+    public int Rank { get; set; }
+    public string ChangeType { get; set; } = "static"; // "up", "down", "new", "static"
+    public int? Change { get; set; }
+    public string? ChartDate { get; set; } // "YYYY-MM-DD"
+    public string? ChartTime { get; set; } // "HH:00"
+    public string? SongId { get; set; }
+    public string? SongUrl { get; set; }
+    public string? MatchedTitle { get; set; }
+    public string? MatchedArtist { get; set; }
+}
+
 public sealed class LiveCommercialMetrics
 {
     public string AlbumKey { get; set; } = string.Empty;
@@ -200,6 +223,8 @@ public sealed class LiveCommercialMetrics
     public HddYtdMetrics? HddYtd { get; set; }
     public UkSinglesChartRun? UkSinglesRun { get; set; }
     public SpotifyDailyChartRun? SpotifyDailyRun { get; set; }
+    public MelonLiveRankMetrics? MelonRealtime { get; set; }
+    public MelonLiveRankMetrics? MelonDaily { get; set; }
 }
 
 public sealed class YearEndEntry
@@ -269,7 +294,35 @@ public sealed class AppSettings
     public bool UseVerifiedUserScoreSnapshot { get; set; } = true;
     public bool ShowAlbumGenres { get; set; } = true;
     public double PanelWidth { get; set; } = 368;
+    public static readonly string[] DefaultSectionOrder =
+    {
+        "critics", "awards", "commercial", "single", "rating", "stats"
+    };
+    public List<string> SectionOrder { get; set; } = new(DefaultSectionOrder);
+    public bool PrioritizeCommercialForMainstreamPop { get; set; } = true;
     public DisplayThresholds Thresholds { get; set; } = new();
+
+    public static List<string> NormalizeSectionOrder(IEnumerable<string>? raw)
+    {
+        var valid = new HashSet<string>(DefaultSectionOrder, StringComparer.OrdinalIgnoreCase);
+        var result = new List<string>(DefaultSectionOrder.Length);
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        if (raw != null)
+        {
+            foreach (var item in raw)
+            {
+                var key = (item ?? string.Empty).Trim().ToLowerInvariant();
+                if (valid.Contains(key) && seen.Add(key))
+                    result.Add(key);
+            }
+        }
+        foreach (var def in DefaultSectionOrder)
+        {
+            if (seen.Add(def))
+                result.Add(def);
+        }
+        return result;
+    }
 }
 
 public sealed class ListeningSnapshot
@@ -888,6 +941,46 @@ public sealed class MelonMonthlyChartRun
     public List<Bb200Point> Points { get; set; } = new();
 }
 
+public sealed class OriconNo1OfflineRecord
+{
+    [JsonPropertyName("artist")]
+    public string Artist { get; set; } = string.Empty;
+
+    [JsonPropertyName("artistAliases")]
+    public List<string>? ArtistAliases { get; set; }
+
+    [JsonPropertyName("title")]
+    public string Title { get; set; } = string.Empty;
+
+    [JsonPropertyName("titleAliases")]
+    public List<string>? TitleAliases { get; set; }
+
+    [JsonPropertyName("weeks")]
+    public int WeeksAtNo1 { get; set; }
+
+    [JsonPropertyName("peakSales")]
+    public long? PeakWeeklySales { get; set; }
+
+    [JsonPropertyName("firstDate")]
+    public string? FirstDate { get; set; }
+}
+
+public sealed class OriconChartsOfflinePayload
+{
+    [JsonPropertyName("albums")]
+    public List<OriconNo1OfflineRecord> Albums { get; set; } = new();
+
+    [JsonPropertyName("singles")]
+    public List<OriconNo1OfflineRecord> Singles { get; set; } = new();
+}
+
+public sealed class OriconSingleNo1Summary
+{
+    public int WeeksAtNo1 { get; set; }
+    public long? PeakWeeklySales { get; set; }
+    public string? FirstDate { get; set; }
+}
+
 public sealed class TrackChartAccolades
 {
     public Bb200ChartRun? Hot100Run { get; set; }
@@ -898,6 +991,7 @@ public sealed class TrackChartAccolades
     public List<BbYearEndRankItem> MelonYearEndRanks { get; set; } = new();
     public Bb200ChartRun? BbJapanRun { get; set; }
     public List<BbYearEndRankItem> BbJapanYearEndRanks { get; set; } = new();
+    public OriconSingleNo1Summary? OriconSingleNo1 { get; set; }
     public bool IsKoreanTrack { get; set; }
     public bool IsJapaneseTrack { get; set; }
     public List<RegionalAwardEntry> KrSingleAwards { get; set; } = new();

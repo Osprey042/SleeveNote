@@ -1,6 +1,190 @@
 (() => {
   'use strict';
 
+  const DEFAULT_SECTION_ORDER = ['critics', 'awards', 'commercial', 'single', 'rating', 'stats'];
+  const SECTION_META = {
+    critics:    { label: '乐评与榜单' },
+    awards:     { label: '全球奖项' },
+    commercial: { label: '专辑商业与销量' },
+    single:     { label: '单曲榜单与流媒' },
+    rating:     { label: '我的评分' },
+    stats:      { label: '聆听统计' }
+  };
+
+  function normalizeSectionOrder(raw) {
+    const valid = new Set(DEFAULT_SECTION_ORDER);
+    const out = [];
+    const seen = new Set();
+    if (Array.isArray(raw)) {
+      raw.forEach((item) => {
+        const key = String(item || '').trim().toLowerCase();
+        if (valid.has(key) && !seen.has(key)) {
+          seen.add(key);
+          out.push(key);
+        }
+      });
+    }
+    DEFAULT_SECTION_ORDER.forEach((key) => {
+      if (!seen.has(key)) out.push(key);
+    });
+    return out;
+  }
+
+  // 判断当前曲目是否应将“商业与单曲榜单”置顶（仅在用户开启 prioritizeCommercialForMainstreamPop 时生效）
+  // 3 层规则：前置兜底 -> 专辑级高分乐评护城河（一票否决）-> 流派与商业体量拆分触发（取消日韩语种盲判，防止同专切歌跳动）
+  function isMainstreamPopTrack(np, c, lm, ta, hasCommercial, hasSingle) {
+    // 前置兜底：既无商业数据也无单曲榜单数据时不触发置顶
+    if (!hasCommercial && !hasSingle) return false;
+
+    // 第一层：高分乐评护城河（专辑级一票否决，命中任一条直接返回 false，保持乐评优先）
+    if (c) {
+      const hasHighCriticScore =
+        c.metacriticScore >= 85
+        || c.metacriticMustHear === true
+        || c.pitchforkScore >= 8.3
+        || c.pitchforkBnm === true
+        || c.pitchforkBnr === true;
+      const hasCanonStatus =
+        c.rs500Rank > 0
+        || (c.mtc2000sRank > 0 && c.mtc2000sRank <= 20)
+        || (c.aoty2010sRank > 0 && c.aoty2010sRank <= 20);
+      const hasYearEndConsensus =
+        (Array.isArray(c.yearEndLists) && c.yearEndLists.length >= 8)
+        || (c.aotyYearEndRank > 0 && c.aotyYearEndRank <= 15);
+      const hasHighCommunityScore =
+        (c.rymScore >= 3.85 && (c.rymRatingCount == null || c.rymRatingCount >= 1000))
+        || (c.aotyUserScore >= 84 && (c.aotyUserRatingCount == null || c.aotyUserRatingCount >= 1000));
+
+      if (hasHighCriticScore || hasCanonStatus || hasYearEndConsensus || hasHighCommunityScore) {
+        return false;
+      }
+    }
+
+    // 第二层：取消日韩语种盲判，清晰拆分流派与专辑/单曲商业体量
+    const genreText = [
+      c && c.primaryGenre,
+      ...(c && Array.isArray(c.subgenres) ? c.subgenres : []),
+      np && np.genre
+    ].filter(Boolean).join(' | ').toLowerCase();
+
+    const isIndieOrArt = /\b(?:indie\s*pop|art\s*pop|dream\s*pop|chamber\s*pop|noise\s*pop|indie\s*rock|alternative\s*rock|art\s*rock|progressive\s*rock|post-rock|post-punk|shoegaze|experimental|avant-garde|metal|jazz|classical|ambient|folk)\b|独立|后摇|盯鞋|实验|爵士|古典|金属|民谣/i.test(genreText);
+    const isPopGenre = /\b(?:pop|dance-pop|synth-pop|electropop|teen\s*pop|k-pop|kpop|j-pop|jpop|mandopop|cantopop|c-pop|disco|nu-disco|bubblegum|hyperpop|r&b|contemporary\s*r&b)\b|流行|华语流行|国语流行|粤语流行/i.test(genreText);
+
+    const isAlbumCommercialHeavy = Boolean(
+      (c && (
+        (c.billboard200Peak > 0 && c.billboard200Peak <= 3)
+        || c.oriconPeak === 1
+        || (Array.isArray(c.ifpiAlbumRanks) && c.ifpiAlbumRanks.length > 0)
+        || c.riaaUnits >= 2000000
+        || c.riajUnits >= 250000
+        || c.cmCspcTotal >= 5000000
+      ))
+      || (lm && lm.spotify && lm.spotify.albumStreams >= 1000000000)
+      || (lm && lm.hddWeekly && lm.hddWeekly.rank > 0 && lm.hddWeekly.rank <= 10)
+    );
+
+    const isSingleMegaSmash = Boolean(
+      (ta && ta.hot100Run && ta.hot100Run.peak > 0 && ta.hot100Run.peak <= 10)
+      || (ta && ta.spotifyDaily && ta.spotifyDaily.peak > 0 && ta.spotifyDaily.peak <= 20)
+      || (ta && ta.melonMonthlyRun && ta.melonMonthlyRun.peak > 0 && ta.melonMonthlyRun.peak <= 10)
+      || (ta && ta.bbJapanRun && ta.bbJapanRun.peak > 0 && ta.bbJapanRun.peak <= 10)
+      || Boolean(ta && ta.oriconSingleNo1)
+      || (ta && Array.isArray(ta.ifpiSingleRanks) && ta.ifpiSingleRanks.length > 0)
+      || (lm && lm.spotify && lm.spotify.trackStreams >= 300000000)
+      || (lm && lm.melonRealtime && lm.melonRealtime.rank > 0 && lm.melonRealtime.rank <= 20)
+      || (lm && lm.melonDaily && lm.melonDaily.rank > 0 && lm.melonDaily.rank <= 20)
+    );
+
+    // 第三层：触发商业与单曲榜单置顶的 3 个条件
+    // 条件 A：标准主流流行
+    if (isPopGenre && !isIndieOrArt) return true;
+
+    // 条件 B1：专辑商业体量碾压 + 乐评平平或缺失
+    if (isAlbumCommercialHeavy && !isIndieOrArt && !(c && (c.metacriticScore >= 80 || c.pitchforkScore >= 8.0))) {
+      return true;
+    }
+
+    // 条件 B2：单曲爆单兜底，仅在专辑完全缺少欧美专业媒体乐评时生效，防止同专切歌时板块乱跳
+    if (isSingleMegaSmash && !isIndieOrArt && !(c && (c.metacriticScore != null || c.pitchforkScore != null || c.rollingStoneScore != null || c.slantScore != null))) {
+      return true;
+    }
+
+    return false;
+  }
+
+  function resolveEffectiveSectionOrder(settings, np, c, lm, ta, hasCommercial, hasSingle) {
+    const base = normalizeSectionOrder(settings && settings.sectionOrder);
+    if (settings && settings.prioritizeCommercialForMainstreamPop !== false
+      && isMainstreamPopTrack(np, c, lm, ta, hasCommercial, hasSingle)) {
+      const dataSet = new Set(['critics', 'awards', 'commercial', 'single']);
+      const slotIndices = [];
+      base.forEach((key, idx) => {
+        if (dataSet.has(key)) slotIndices.push(idx);
+      });
+      const chartKeys = base.filter(k => k === 'commercial' || k === 'single');
+      const criticAwardKeys = base.filter(k => k === 'critics' || k === 'awards');
+      const reorderedData = [...chartKeys, ...criticAwardKeys];
+      const next = [...base];
+      slotIndices.forEach((slotIdx, i) => {
+        next[slotIdx] = reorderedData[i];
+      });
+      return next;
+    }
+    return base;
+  }
+
+  function applySectionOrder(effectiveOrder) {
+    let maxDataOrder = 10;
+    const setOrder = (id, ord) => {
+      const el = $(id);
+      if (el) el.style.order = String(ord);
+    };
+    effectiveOrder.forEach((key, idx) => {
+      const baseOrd = (idx + 1) * 10;
+      if (key === 'critics') {
+        setOrder('criticsCard', baseOrd);
+        if (baseOrd > maxDataOrder) maxDataOrder = baseOrd;
+      } else if (key === 'awards') {
+        setOrder('grammyCard', baseOrd);
+        setOrder('gmaCard', baseOrd + 1);
+        setOrder('krAwardsCard', baseOrd + 2);
+        setOrder('jpAwardsCard', baseOrd + 3);
+        if (baseOrd + 3 > maxDataOrder) maxDataOrder = baseOrd + 3;
+      } else if (key === 'commercial') {
+        setOrder('commercialCard', baseOrd);
+        if (baseOrd > maxDataOrder) maxDataOrder = baseOrd;
+      } else if (key === 'single') {
+        setOrder('singleCard', baseOrd);
+        if (baseOrd > maxDataOrder) maxDataOrder = baseOrd;
+      } else if (key === 'rating') {
+        setOrder('ratingCard', baseOrd);
+      } else if (key === 'stats') {
+        setOrder('statsCard', baseOrd);
+      }
+    });
+    setOrder('sourcesRow', maxDataOrder + 5);
+  }
+
+  function renderSectionOrderEditor() {
+    const listEl = $('sectionOrderList');
+    if (!listEl) return;
+    listEl.innerHTML = editingSectionOrder.map((key, idx) => {
+      const label = (SECTION_META[key] && SECTION_META[key].label) || key;
+      const disableUp = idx === 0 ? ' disabled' : '';
+      const disableDown = idx === editingSectionOrder.length - 1 ? ' disabled' : '';
+      return `<div class="section-order-item">
+        <div class="section-order-info">
+          <span class="section-order-rank">${idx + 1}</span>
+          <span class="section-order-name">${escapeHtml(label)}</span>
+        </div>
+        <div class="section-order-btns">
+          <button type="button" class="order-move-btn" data-move-dir="-1" data-move-idx="${idx}" title="上移"${disableUp}>↑</button>
+          <button type="button" class="order-move-btn" data-move-dir="1" data-move-idx="${idx}" title="下移"${disableDown}>↓</button>
+        </div>
+      </div>`;
+    }).join('');
+  }
+
   const DEFAULT_THRESHOLDS = {
     minMetacritic: 75,
     minPitchfork: 7.5,
@@ -519,10 +703,14 @@
       useVerifiedUserScoreSnapshot: true,
       showAlbumGenres: true,
       panelWidth: 368,
+      sectionOrder: [...DEFAULT_SECTION_ORDER],
+      prioritizeCommercialForMainstreamPop: true,
       thresholds: { ...DEFAULT_THRESHOLDS }
     },
     dock: { isDrawerMode: false, isCollapsed: false, side: 'right' }
   };
+
+  let editingSectionOrder = [...DEFAULT_SECTION_ORDER];
 
   let ratingTarget = 'album'; // 'album' or 'track'
   let showHiddenCritics = false;
@@ -1160,7 +1348,7 @@
     }
 
     renderGenreLine(model.critics, np, settings);
-    renderCritics(model.critics, model.isLoadingCritics, th, model.liveMetrics, model.trackAccolades);
+    renderCritics(model.critics, model.isLoadingCritics, th, model.liveMetrics, model.trackAccolades, settings, np);
     renderMyRating(model);
     renderStats(model.stats, np.albumTrackCount);
   }
@@ -2018,7 +2206,7 @@
   const AWARD_META = {
     KMA:  { name: '韩国大众音乐赏', short: 'KMA',   order: 1 },
     GDA:  { name: '金唱片奖',       short: '金唱片', order: 2 },
-    MMA:  { name: '甜瓜音乐奖',     short: 'MMA',   order: 3 },
+    MMA:  { name: 'MMA',            short: 'MMA',   order: 3 },
     MAMA: { name: 'MAMA 大赏',      short: 'MAMA',  order: 4 },
     CDSA: { name: '日本 CD 店大赏', short: 'CD店',  order: 1 },
     JRA:  { name: '日本唱片大赏',   short: '唱片赏', order: 2 },
@@ -2192,8 +2380,18 @@
     return true;
   }
 
-  function renderCritics(c, isLoading, th, lm, ta) {
-    const sig = JSON.stringify({ c, lm, ta, isLoading, th, showHiddenCritics, yearEndExpanded, decadeListsExpanded, bb200ChartExpanded, activeYearEndChart, activeSingleChart, activeSingleYearEndChart, certBreakdownExpanded, grammyExpanded, gmaExpanded, krAwardsExpanded, jpAwardsExpanded });
+  function renderCritics(c, isLoading, th, lm, ta, settings, np) {
+    const effSettings = settings || appState.settings || {};
+    const effNp = np || (demoMode ? DEMO_ALBUMS[demoIndex].nowPlaying : appState.nowPlaying) || {};
+    const sig = JSON.stringify({
+      c, lm, ta, isLoading, th,
+      secOrder: effSettings.sectionOrder,
+      popPrio: effSettings.prioritizeCommercialForMainstreamPop !== false,
+      npGenre: effNp.genre || '',
+      showHiddenCritics, yearEndExpanded, decadeListsExpanded, bb200ChartExpanded,
+      activeYearEndChart, activeSingleChart, activeSingleYearEndChart,
+      certBreakdownExpanded, grammyExpanded, gmaExpanded, krAwardsExpanded, jpAwardsExpanded
+    });
     if (sig === lastCriticsSig) return;
     lastCriticsSig = sig;
 
@@ -2209,6 +2407,7 @@
     const spoDailyBtn = $('btnSpoDailyLink');
     const ukBtn = $('btnUkChartLink');
     const hddBtn = $('btnHddLink');
+    const melonBtn = $('btnMelonLink');
     const hasWiki = Boolean(c && c.wikipediaUrl);
     const hasMb = Boolean(c && c.musicBrainzUrl);
     const hasRym = Boolean(c && c.rymUrl);
@@ -2223,6 +2422,12 @@
     const ukUrl = (lm && lm.ukSinglesRun && lm.ukSinglesRun.sourceUrl) || '';
     const hasUk = Boolean(ukUrl);
     const hasHdd = Boolean(lm && (lm.hddWeekly || lm.hddYtd));
+    const melonUrl = (lm && lm.melonRealtime && lm.melonRealtime.songUrl)
+      || (lm && lm.melonDaily && lm.melonDaily.songUrl)
+      || (ta && ta.melonMonthlyRun && ta.melonMonthlyRun.songId
+        ? `https://www.melon.com/song/detail.htm?songId=${ta.melonMonthlyRun.songId}`
+        : '');
+    const hasMelon = Boolean(melonUrl);
     wikiBtn.classList.toggle('hidden', !hasWiki);
     if (mbBtn) {
       mbBtn.classList.toggle('hidden', !hasMb);
@@ -2254,12 +2459,16 @@
       hddBtn.classList.toggle('hidden', !hasHdd);
       hddBtn.dataset.url = 'https://www.hitsdailydouble.com/charts/hits-top-50';
     }
+    if (melonBtn) {
+      melonBtn.classList.toggle('hidden', !hasMelon);
+      melonBtn.dataset.url = melonUrl;
+    }
     wikiBtn.dataset.url = (c && c.wikipediaUrl) || '';
     rymBtn.dataset.url = (c && c.rymUrl) || '';
     aotyBtn.dataset.url = (c && c.aotyUrl) || '';
     const sourcesRow = $('sourcesRow');
     if (sourcesRow) {
-      sourcesRow.classList.toggle('hidden', !(hasWiki || hasMb || hasRym || hasAoty || hasCm || hasRiaa || hasKworb || hasSpoDaily || hasUk || hasHdd));
+      sourcesRow.classList.toggle('hidden', !(hasWiki || hasMb || hasRym || hasAoty || hasCm || hasRiaa || hasKworb || hasSpoDaily || hasUk || hasHdd || hasMelon));
     }
 
     const honors = [];
@@ -2484,6 +2693,29 @@
         ));
       }
 
+      if (c.oriconPeak != null && c.oriconPeak > 0 && (c.oriconPeak === 1 || c.isJapaneseAlbum || (c.billboard200Peak == null && c.oriconPeak <= 10))) {
+        const pass = c.oriconPeak <= th.maxBillboard200Peak;
+        let sub = '日本公信榜周榜峰值';
+        if (c.oriconPeak === 1) {
+          const oParts = [];
+          if (c.oriconWeeksAtNo1 > 0) oParts.push(`夺冠 ${c.oriconWeeksAtNo1} 周`);
+          if (c.oriconPeakWeeklySales > 0) {
+            const owp = formatWeeklyUnitsZhParts(c.oriconPeakWeeklySales);
+            oParts.push(`周销 ${owp.val}${owp.unit}`);
+          }
+          sub = oParts.length > 0 ? oParts.join(' · ') : '日本公信榜周冠';
+        }
+        commercialTiles.push(tile(
+          pass,
+          'Oricon 专辑榜',
+          `#${c.oriconPeak}`,
+          '',
+          sub,
+          c.oriconPeak === 1 ? 'sub-accent' : '',
+          c.oriconPeak === 1 ? '日本 Oricon 专辑周榜冠军（历史周冠库）' : '日本 Oricon 专辑周榜历史峰值（维基百科）'
+        ));
+      }
+
       if (Array.isArray(c.bb200YearEndRanks) && c.bb200YearEndRanks.length > 0) {
         const sortedBbYe = [...c.bb200YearEndRanks].sort((a, b) => a.rank - b.rank || a.year - b.year);
         const best = sortedBbYe[0];
@@ -2547,6 +2779,22 @@
           '',
           escapeHtml(riaaSubParts.join(' · ')),
           c.riaaUnits >= 10000000 ? 'sub-accent' : '',
+          tip
+        ));
+      }
+
+      if (c.riajUnits != null && c.riajUnits > 0 && c.riajAward && (c.isJapaneseAlbum || (c.oriconPeak === 1 && !(c.riaaUnits > 0)))) {
+        const yrMatch = String(c.riajCertDate || '').match(/(19|20)\d{2}/);
+        const riajSubParts = [`日区 ${formatSalesZh(c.riajUnits)}`];
+        if (yrMatch) riajSubParts.push(yrMatch[0]);
+        const tip = `日本唱片协会 (RIAJ) 官方专辑认证：${c.riajAward}（${formatSalesZh(c.riajUnits)}）${c.riajCertDate ? ` · 认证日期 ${c.riajCertDate}` : ''}`;
+        commercialTiles.push(tile(
+          true,
+          'RIAJ 认证',
+          escapeHtml(c.riajAward),
+          '',
+          escapeHtml(riajSubParts.join(' · ')),
+          c.riajUnits >= 1000000 ? 'sub-accent' : '',
           tip
         ));
       }
@@ -2704,6 +2952,47 @@
       ));
     }
 
+    const formatMelonMoveZh = (item) => {
+      if (!item) return '';
+      if (item.changeType === 'up' && item.change > 0) return `↑${item.change}`;
+      if (item.changeType === 'down' && item.change < 0) return `↓${Math.abs(item.change)}`;
+      if (item.changeType === 'new') return '新进';
+      return '持平';
+    };
+
+    // Melon live realtime (TOP100 / HOT100) & daily charts (backend already gates Korean tracks)
+    if (lm && lm.melonRealtime && lm.melonRealtime.rank > 0) {
+      const mrLive = lm.melonRealtime;
+      const isHot = mrLive.chartType === 'HOT100';
+      const subParts = [isHot ? 'HOT100' : 'TOP100', formatMelonMoveZh(mrLive)];
+      if (mrLive.chartTime) subParts.push(mrLive.chartTime);
+      singleTiles.push(tile(
+        true,
+        'Melon 实时',
+        `#${mrLive.rank}`,
+        '',
+        escapeHtml(subParts.filter(Boolean).join(' · ')),
+        mrLive.rank === 1 ? 'sub-accent' : '',
+        `韩国 Melon ${isHot ? 'HOT100 新曲实时榜' : 'TOP100 实时榜'} #${mrLive.rank}${mrLive.chartDate || mrLive.chartTime ? `（${[mrLive.chartDate, mrLive.chartTime].filter(Boolean).join(' ')}）` : ''}`
+      ));
+    }
+
+    if (lm && lm.melonDaily && lm.melonDaily.rank > 0) {
+      const mdLive = lm.melonDaily;
+      const subParts = [];
+      if (mdLive.chartDate) subParts.push(mdLive.chartDate);
+      subParts.push(formatMelonMoveZh(mdLive));
+      singleTiles.push(tile(
+        true,
+        'Melon 日榜',
+        `#${mdLive.rank}`,
+        '',
+        escapeHtml(subParts.filter(Boolean).join(' · ')),
+        mdLive.rank === 1 ? 'sub-accent' : '',
+        `韩国 Melon 日榜 Top 100 #${mdLive.rank}${mdLive.chartDate ? `（${mdLive.chartDate}）` : ''}`
+      ));
+    }
+
     // Melon historical charts (Korean songs only)
     if (ta && ta.isKoreanTrack) {
       if (ta.melonMonthlyRun && ta.melonMonthlyRun.peak > 0) {
@@ -2745,6 +3034,26 @@
           hasMultiYear ? { action: 'toggle-singleye:melonYe', isOpen: activeSingleYearEndChart === 'melonYe' } : {}
         ));
       }
+    }
+
+    // Oricon #1 weekly single (cross-border: covers J-Pop & K-Pop Japanese releases)
+    if (ta && ta.oriconSingleNo1) {
+      const os = ta.oriconSingleNo1;
+      const oParts = [];
+      if (os.weeksAtNo1 > 0) oParts.push(`夺冠 ${os.weeksAtNo1} 周`);
+      if (os.peakWeeklySales > 0) {
+        const owp = formatWeeklyUnitsZhParts(os.peakWeeklySales);
+        oParts.push(`周销 ${owp.val}${owp.unit}`);
+      }
+      singleTiles.push(tile(
+        true,
+        'Oricon 单曲榜',
+        '#1',
+        '',
+        oParts.length > 0 ? oParts.join(' · ') : '日本公信榜周冠',
+        'sub-accent',
+        `日本 Oricon 单曲周榜冠军${os.firstDate ? `（首冠 ${os.firstDate}）` : ''}`
+      ));
     }
 
     // Billboard Japan Hot 100 historical charts (Japanese songs only)
@@ -2870,7 +3179,9 @@
     // Filter tiles according to highlight threshold
     const visibleCriticTiles = showHiddenCritics ? criticTiles : criticTiles.filter(t => t.pass);
     const visibleCommTiles = showHiddenCritics ? commercialTiles : commercialTiles.filter(t => t.pass);
-    const hiddenCount = criticTiles.filter(t => !t.pass).length + commercialTiles.filter(t => !t.pass).length;
+    const hiddenCriticCount = criticTiles.filter(t => !t.pass).length;
+    const hiddenCommCount = commercialTiles.filter(t => !t.pass).length;
+    const hiddenCount = hiddenCriticCount + hiddenCommCount;
 
     if (isLoading && visibleCriticTiles.length === 0) {
       $('scoresGrid').innerHTML = Array(4).fill(
@@ -3003,17 +3314,6 @@
       yeBox.classList.add('hidden');
     }
 
-    // Footer for toggling hidden below-threshold scores
-    const footer = $('criticsFooter');
-    if (hiddenCount > 0) {
-      $('btnToggleHidden').textContent = showHiddenCritics
-        ? '收起'
-        : `显示其余 ${hiddenCount} 项`;
-      footer.classList.remove('hidden');
-    } else {
-      footer.classList.add('hidden');
-    }
-
     const hasGrammy = Boolean(c && ((c.grammyWins || 0) > 0 || (th.showGrammyNominations !== false && (c.grammyNominations || 0) > 0)));
     renderGrammyCard(c, th);
 
@@ -3050,8 +3350,59 @@
       defaultNomSub: '日本官方奖项入赏/入围'
     });
 
-    const hasAnything = visibleCriticTiles.length > 0 || visibleCommTiles.length > 0 || singleTiles.length > 0 || hasSingleAwards || hasGrammy || hasGma || hasKrAwards || hasJpAwards || decRows.length > 0 || yeRows.length > 0 || honors.length > 0 || hasRs500;
-    $('noCriticsHint').classList.toggle('hidden', isLoading || hasAnything);
+    const hasCriticVisible = visibleCriticTiles.length > 0 || hasRs500 || decRows.length > 0 || yeRows.length > 0;
+    const hasOtherCards = visibleCommTiles.length > 0 || singleTiles.length > 0 || hasSingleAwards || hasGrammy || hasGma || hasKrAwards || hasJpAwards;
+    const showCriticsCard = hasCriticVisible || hiddenCriticCount > 0 || (isLoading && !hasOtherCards);
+
+    const criticsCardEl = $('criticsCard');
+    if (criticsCardEl) {
+      criticsCardEl.classList.toggle('hidden', !showCriticsCard);
+    }
+
+    // Footer for toggling hidden below-threshold scores
+    const footer = $('criticsFooter');
+    if (showCriticsCard && hiddenCount > 0) {
+      $('btnToggleHidden').textContent = showHiddenCritics
+        ? '收起'
+        : `显示其余 ${hiddenCount} 项`;
+      footer.classList.remove('hidden');
+    } else {
+      footer.classList.add('hidden');
+    }
+
+    $('noCriticsHint').classList.toggle('hidden', !showCriticsCard || isLoading || hasCriticVisible || hiddenCriticCount > 0 || hasOtherCards);
+
+    // Fallback utility buttons in #sourcesRow when #criticsCard is hidden
+    const fbToggleBtn = $('btnFallbackToggleHidden');
+    const fbClipBtn = $('btnFallbackClipGrab');
+    const fbRematchBtn = $('btnFallbackRematch');
+    const showFallbackActions = !showCriticsCard;
+    if (fbToggleBtn) {
+      const showFbToggle = showFallbackActions && hiddenCommCount > 0;
+      fbToggleBtn.classList.toggle('hidden', !showFbToggle);
+      if (showFbToggle) {
+        fbToggleBtn.textContent = showHiddenCritics ? '收起' : `显示其余 ${hiddenCommCount} 项`;
+      }
+    }
+    if (fbClipBtn) fbClipBtn.classList.toggle('hidden', !showFallbackActions);
+    if (fbRematchBtn) fbRematchBtn.classList.toggle('hidden', !showFallbackActions);
+
+    const hasAnySourceLink = hasWiki || hasMb || hasRym || hasAoty || hasCm || hasRiaa || hasKworb || hasSpoDaily || hasUk || hasHdd || hasMelon;
+    if (sourcesRow) {
+      sourcesRow.classList.toggle('hidden', !(hasAnySourceLink || showFallbackActions));
+    }
+
+    // Apply user-configured + mainstream-pop-prioritized section ordering via CSS flexbox `order`
+    const effOrder = resolveEffectiveSectionOrder(
+      effSettings,
+      effNp,
+      c,
+      lm,
+      ta,
+      visibleCommTiles.length > 0,
+      singleTiles.length > 0 || hasSingleAwards
+    );
+    applySectionOrder(effOrder);
   }
 
   function updateSliderTrack(val) {
@@ -3309,6 +3660,11 @@
     const th = { ...DEFAULT_THRESHOLDS, ...(s.thresholds || {}) };
     setSegActive('setDockSide', s.dockSide || 'right');
     setSegActive('setTheme', s.theme || 'dark');
+    editingSectionOrder = normalizeSectionOrder(s.sectionOrder);
+    renderSectionOrderEditor();
+    if ($('setPrioritizePopCommercial')) {
+      $('setPrioritizePopCommercial').checked = s.prioritizeCommercialForMainstreamPop !== false;
+    }
     $('thMtc').value = th.minMetacritic;
     $('thP4k').value = th.minPitchfork;
     $('thRs').value = th.minRollingStone;
@@ -3416,9 +3772,12 @@
         if (b.bb200Count > 0) parts.push(`BB200 走势（${b.bb200Count} 张）`);
         if (b.hot100RunsCount > 0) parts.push(`Hot 100 周榜（${b.hot100RunsCount} 曲）`);
         if (b.spotifyDailyCount > 0) parts.push(`Spotify 日榜（${b.spotifyDailyCount} 曲）`);
-        if (b.melonCount > 0) parts.push(`Melon 月/年榜（${b.melonCount} 曲）`);
+        if (b.melonCount > 0) parts.push(`Melon 榜单（${b.melonCount} 曲+实时/日榜）`);
         if (b.bbJapanRunsCount > 0 || b.bbJapanYearEndCount > 0) {
           parts.push(`Billboard Japan（${b.bbJapanRunsCount || 0} 周榜 / ${b.bbJapanYearEndCount || 0} 年终）`);
+        }
+        if (b.oriconAlbumsCount > 0 || b.oriconSinglesCount > 0) {
+          parts.push(`Oricon 周冠（${b.oriconAlbumsCount || 0} 专 / ${b.oriconSinglesCount || 0} 曲）`);
         }
         if (b.bb200YearEndCount > 0 || b.hot100YearEndCount > 0) {
           parts.push(`BB200/Hot100 年终（${b.bb200YearEndCount || 0}/${b.hot100YearEndCount || 0}）`);
@@ -3726,6 +4085,11 @@
         if (e.target.dataset.url) postHost('openUrl', { url: e.target.dataset.url });
       });
     }
+    if ($('btnMelonLink')) {
+      $('btnMelonLink').addEventListener('click', (e) => {
+        if (e.target.dataset.url) postHost('openUrl', { url: e.target.dataset.url });
+      });
+    }
 
     const commGridEl = $('commercialGrid');
     if (commGridEl) {
@@ -4016,7 +4380,34 @@
         setSegActive(id, btn.dataset.val);
       });
     });
+    const secOrderList = $('sectionOrderList');
+    if (secOrderList) {
+      secOrderList.addEventListener('click', (e) => {
+        const btn = e.target.closest('.order-move-btn');
+        if (!btn || btn.disabled) return;
+        const idx = parseInt(btn.dataset.moveIdx, 10);
+        const dir = parseInt(btn.dataset.moveDir, 10);
+        const target = idx + dir;
+        if (Number.isNaN(idx) || Number.isNaN(dir) || target < 0 || target >= editingSectionOrder.length) return;
+        const tmp = editingSectionOrder[idx];
+        editingSectionOrder[idx] = editingSectionOrder[target];
+        editingSectionOrder[target] = tmp;
+        renderSectionOrderEditor();
+      });
+    }
+    if ($('btnFallbackClipGrab')) {
+      $('btnFallbackClipGrab').addEventListener('click', () => $('btnClipGrab').click());
+    }
+    if ($('btnFallbackRematch')) {
+      $('btnFallbackRematch').addEventListener('click', () => $('btnOpenRematch').click());
+    }
+    if ($('btnFallbackToggleHidden')) {
+      $('btnFallbackToggleHidden').addEventListener('click', () => $('btnToggleHidden').click());
+    }
     $('btnResetThresholds').addEventListener('click', () => {
+      editingSectionOrder = [...DEFAULT_SECTION_ORDER];
+      renderSectionOrderEditor();
+      if ($('setPrioritizePopCommercial')) $('setPrioritizePopCommercial').checked = true;
       $('thMtc').value = DEFAULT_THRESHOLDS.minMetacritic;
       $('thP4k').value = DEFAULT_THRESHOLDS.minPitchfork;
       $('thRs').value = DEFAULT_THRESHOLDS.minRollingStone;
@@ -4098,6 +4489,8 @@
         launchAtStartup: $('setLaunchAtStartup').checked,
         showAlbumGenres: $('setShowAlbumGenres').checked,
         useVerifiedUserScoreSnapshot: $('setUseBuiltInUserEstimates').checked,
+        sectionOrder: [...editingSectionOrder],
+        prioritizeCommercialForMainstreamPop: $('setPrioritizePopCommercial') ? $('setPrioritizePopCommercial').checked : true,
         thresholds: {
           minMetacritic: parseInt($('thMtc').value, 10) || 0,
           minPitchfork: parseFloat($('thP4k').value) || 0,

@@ -20,7 +20,7 @@ $scriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
 if ([string]::IsNullOrWhiteSpace($DataPath)) { $DataPath = Join-Path $scriptDir "..\Data\grammy_albums.json" }
 if ([string]::IsNullOrWhiteSpace($OutPath)) { $OutPath = $DataPath }
 
-$UserAgent = "SleeveNote/1.5.3 (https://github.com/Osprey042/SleeveNote; data-sync)"
+$UserAgent = "SleeveNote/1.6.0 (https://github.com/Osprey042/SleeveNote; data-sync)"
 
 function Invoke-WikiParse([string]$Title) {
     $url = "https://en.wikipedia.org/w/api.php?action=parse&prop=text&format=json&redirects=1&page=" + [Uri]::EscapeDataString($Title)
@@ -302,20 +302,81 @@ function Get-BigFourOrder([string]$ZhCat) {
 }
 
 function Clean-Work([string]$RawWork, [string]$Artist, [string]$Album) {
-    $w = (Clean-Text $RawWork).Trim('"', "'", [char]0x201C, [char]0x201D, [char]0x2018, [char]0x2019, ' ')
-    # Remove trailing "(with ...)" or "(featuring ...)" annotations for clean display
-    $w = [regex]::Replace($w, '\s*\((?:with|feat\.?|ft\.?|featuring)\s+[^)]*\)\s*$', '', [System.Text.RegularExpressions.RegexOptions]::IgnoreCase).Trim()
-    $w = $w.Trim('"', "'", [char]0x201C, [char]0x201D, ' ')
+    $w = (Clean-Text $RawWork)
+    # Strip trailing parenthetical annotations BEFORE stripping quotes so `Be Alive" (from King Richard)` leaves no stray quote
+    $w = [regex]::Replace($w, '(?i)\s*\((?:from|with|feat\.?|ft\.?|featuring|as\s+(?:songwriter|producer)|credited\s+as|[^)]*(?:featuring|song;|as\s+songwriter|as\s+producer))[^)]*\)\s*$', '').Trim()
+    # Strip all straight and curly double quotes anywhere in work title
+    $w = $w -replace '["\u201C\u201D]', ''
+    $w = $w.Trim("'", [char]0x2018, [char]0x2019, ' ')
+    $w = [regex]::Replace($w, '\s+', ' ').Trim()
     if ([string]::IsNullOrWhiteSpace($w)) { return $null }
     $nw = Norm-Key $w
     if ($nw -in @("herself", "himself", "themselves", "itself", "artist", "nominee", "")) { return $null }
-    if ($w -match '^\d+$') { return $null }
+    # Keep pure-numeric song titles (e.g. "360", "505", "212", "1999") intact; this column only holds nominee/work names.
     if ($nw -eq (Norm-Key $Artist)) { return $null }
     if ($nw -eq (Norm-Key $Album)) { return $null }
     # Ignore pure album re-labels like "Album (Deluxe)"
     $na = Norm-Key $Album
     if ($na.Length -ge 4 -and $nw.StartsWith($na) -and $nw.Length -le ($na.Length + 12)) { return $null }
     return $w
+}
+
+$KnownExcludedNonAlbumWorks = @{
+    "future nostalgia" = @("un dia one day")
+    "my beautiful dark twisted fantasy" = @("otis")
+    "late registration" = @("they say")
+    "life of pablo" = @("pop style", "that part")
+    "to pimp a butterfly" = @("never catch me")
+}
+
+function Test-ShouldExcludeGrammyEntry {
+    param(
+        [string]$Artist,
+        [string]$Album,
+        [string]$Category,
+        [string]$RawWork,
+        [string]$CleanWork
+    )
+    $cat = [string]$Category
+    $rw = [string]$RawWork
+    $cw = [string]$CleanWork
+    $nAlb = Norm-Key $Album
+    $nWork = Norm-Key $cw
+
+    # 1. Exclude album-category nominations/wins that explicitly point to a DIFFERENT album
+    if ($cat -match '专辑|Album' -and -not [string]::IsNullOrWhiteSpace($nWork) -and -not [string]::IsNullOrWhiteSpace($nAlb)) {
+        if ($nWork -ne $nAlb -and -not $nWork.StartsWith($nAlb) -and -not $nAlb.StartsWith($nWork)) {
+            return $true
+        }
+    }
+
+    # 2. Exclude visual-media / soundtrack songs not belonging to the studio album
+    if ($cat -match '视觉媒体歌曲|影视歌曲|电影/电视歌曲') { return $true }
+    if ($rw -match '(?i)\(from\s+') { return $true }
+
+    # 3. Exclude explicit songwriter/producer credits on other artists' works
+    if ($rw -match '(?i)\((?:as\s+(?:songwriter|producer)|credited\s+as\s+songwriter|[^)]*song;\s*as\s+songwriter)') {
+        return $true
+    }
+
+    # 4. Exclude guest appearances where the leading artist inside "(Other Artist featuring ...)" is not this album's artist
+    $featM = [regex]::Match($rw, '(?i)\(([^()]+?)\s+featuring\s+[^()]*\)')
+    if ($featM.Success) {
+        $leadNorm = Norm-Key $featM.Groups[1].Value
+        $artNorm = Norm-Key $Artist
+        if ($leadNorm -and $artNorm -and -not $leadNorm.Contains($artNorm) -and -not $artNorm.Contains($leadNorm)) {
+            return $true
+        }
+    }
+
+    # 5. Exclude known standalone non-album collaboration singles on specific albums
+    if ($nAlb -and $KnownExcludedNonAlbumWorks.ContainsKey($nAlb) -and $nWork) {
+        if ($KnownExcludedNonAlbumWorks[$nAlb] -contains $nWork) {
+            return $true
+        }
+    }
+
+    return $false
 }
 
 $ArtistPageOverrides = @{
@@ -435,6 +496,7 @@ function Parse-ArtistGrammyEntries([string]$Artist, [string]$Album, [int]$Target
 
             $rawWork = if ($wCol -ge 0 -and $wCol -lt $row.Count -and $null -ne $row[$wCol]) { [string]$row[$wCol].Text } else { "" }
             $cleanW = Clean-Work -RawWork $rawWork -Artist $Artist -Album $Album
+            if (Test-ShouldExcludeGrammyEntry -Artist $Artist -Album $Album -Category $zhCat -RawWork $rawWork -CleanWork ([string]$cleanW)) { continue }
 
             $dedupKey = "$($zhCat.ToLowerInvariant())|$(Norm-Key ([string]$cleanW))"
             if ($seenKeys.ContainsKey($dedupKey)) {
@@ -522,6 +584,7 @@ function Parse-CeremonyGrammyEntries([string]$Artist, [string]$Album, [int]$Cere
         $qM = [regex]::Match($matchedTxt, '["“]([^"”]{2,60})["”]')
         $rawW = if ($qM.Success) { $qM.Groups[1].Value } else { "" }
         $cleanW = Clean-Work -RawWork $rawW -Artist $Artist -Album $Album
+        if (Test-ShouldExcludeGrammyEntry -Artist $Artist -Album $Album -Category $zhCat -RawWork $matchedTxt -CleanWork ([string]$cleanW)) { continue }
 
         $dedupKey = "$($zhCat.ToLowerInvariant())|$(Norm-Key ([string]$cleanW))"
         if ($seenKeys.ContainsKey($dedupKey)) {
@@ -559,6 +622,7 @@ function Parse-CeremonyGrammyEntries([string]$Artist, [string]$Album, [int]$Cere
                         $qM = [regex]::Match($liTxt, '["“]([^"”]{2,60})["”]')
                         $rawW = if ($qM.Success) { $qM.Groups[1].Value } else { "" }
                         $cleanW = Clean-Work -RawWork $rawW -Artist $Artist -Album $Album
+                        if (Test-ShouldExcludeGrammyEntry -Artist $Artist -Album $Album -Category $zhCat -RawWork $liTxt -CleanWork ([string]$cleanW)) { break }
                         $dedupKey = "$($zhCat.ToLowerInvariant())|$(Norm-Key ([string]$cleanW))"
                         if (-not $seenKeys.ContainsKey($dedupKey)) {
                             $obj = [pscustomobject]@{ category = $zhCat; work = $cleanW; won = $isBoldWin }
@@ -592,7 +656,7 @@ function Finalize-Entries($List) {
             $cleanList.Add([pscustomobject]@{ category = [string]$e.category; work = [string]$e.work; won = [bool]$e.won })
         }
     }
-    return $cleanList.ToArray()
+    return ,$cleanList
 }
 
 # Load existing grammy_albums.json
@@ -711,6 +775,7 @@ foreach ($rec in $records) {
                 if (-not $won -and $rt -notmatch 'nominat|shortlist|lost|runner') { continue }
                 $rawW = if ($wCol -ge 0 -and $wCol -lt $row.Count -and $null -ne $row[$wCol]) { [string]$row[$wCol].Text } else { "" }
                 $cleanW = Clean-Work -RawWork $rawW -Artist $ArtistName -Album $AlbumTitle
+                if (Test-ShouldExcludeGrammyEntry -Artist $ArtistName -Album $AlbumTitle -Category $zhCat -RawWork $rawW -CleanWork ([string]$cleanW)) { continue }
                 $k = "$($zhCat.ToLowerInvariant())|$(Norm-Key ([string]$cleanW))"
                 if ($seen.ContainsKey($k)) {
                     if ($won) { $seen[$k].won = $true }
@@ -759,8 +824,7 @@ foreach ($rec in $records) {
 
     # Only adopt if strictly better than current entries
     if ($found.Count -gt $curEntries.Count -or (@($found | Where-Object { $_.won }).Count -gt $curWins)) {
-        $finalEntries = Finalize-Entries $found
-        $finalArr = if ($finalEntries -is [System.Array]) { $finalEntries } elseif ($finalEntries) { @($finalEntries) } else { @() }
+        $finalArr = Finalize-Entries $found
         $newWins = @($finalArr | Where-Object { $_.won }).Count
         $newNoms = $finalArr.Count
         if ($newWins -ne $rec.wins -or $newNoms -ne $rec.noms) {
@@ -784,6 +848,70 @@ foreach ($rec in $records) {
         Write-Host "  [OK] [$cer/$year] $artist - $album ($afterWins W / $($afterEntries.Count) N via $sourceUsed)" -ForegroundColor Green
     }
 }
+
+# Final sanitization pass over ALL records (even alreadyComplete ones) to strip cross-album/soundtrack/quote pollution
+$sanitizedCount = 0
+function Collect-FlatGrammyEntries($node, [int]$depth, [System.Collections.Generic.List[object]]$acc) {
+    if ($null -eq $node) { return }
+    if ($node -is [System.Collections.IEnumerable] -and -not ($node -is [string]) -and -not ($node -is [System.Collections.IDictionary])) {
+        if ($depth -gt 0) { $script:wasNestedFlag = $true }
+        foreach ($ch in $node) { Collect-FlatGrammyEntries $ch ($depth + 1) $acc }
+    } elseif ($node.PSObject.Properties['value'] -and -not $node.PSObject.Properties['category']) {
+        $script:wasNestedFlag = $true
+        Collect-FlatGrammyEntries $node.value ($depth + 1) $acc
+    } else {
+        $acc.Add($node)
+    }
+}
+foreach ($rec in $records) {
+    if ($null -eq $rec.entries) { continue }
+    $flatEntries = New-Object System.Collections.Generic.List[object]
+    $script:wasNestedFlag = $false
+    Collect-FlatGrammyEntries $rec.entries 0 $flatEntries
+    $wasNested = $script:wasNestedFlag
+    if ($flatEntries.Count -eq 0) { continue }
+
+    $kept = New-Object System.Collections.Generic.List[object]
+    $seenSan = @{}
+    $changed = $wasNested
+    foreach ($e in $flatEntries) {
+        $cat = [string]$e.category
+        $rawW = [string]$e.work
+        $cleanW = if ([string]::IsNullOrWhiteSpace($rawW)) { $null } else { Clean-Work -RawWork $rawW -Artist ([string]$rec.artist) -Album ([string]$rec.album) }
+        if (Test-ShouldExcludeGrammyEntry -Artist ([string]$rec.artist) -Album ([string]$rec.album) -Category $cat -RawWork $rawW -CleanWork ([string]$cleanW)) {
+            $changed = $true
+            continue
+        }
+        if ($rawW -ne ([string]$cleanW)) { $changed = $true }
+        $dk = "$($cat.ToLowerInvariant())|$(Norm-Key ([string]$cleanW))"
+        if ($seenSan.ContainsKey($dk)) {
+            if ([bool]$e.won) { $seenSan[$dk].won = $true }
+            $changed = $true
+            continue
+        }
+        $obj = [pscustomobject]@{ category = $cat; work = $cleanW; won = [bool]$e.won }
+        $seenSan[$dk] = $obj
+        $kept.Add($obj)
+    }
+
+    if ($changed -or ($rec.entries -and -not ($rec.entries -is [System.Array]))) {
+        $finalArr = Finalize-Entries $kept
+        $newWins = @($finalArr | Where-Object { $_.won }).Count
+        $newNoms = $finalArr.Count
+        $oldWins = [int]$rec.wins
+        $oldNoms = [int]$rec.noms
+        $rec | Add-Member -NotePropertyName "entries" -NotePropertyValue $finalArr -Force
+        $rec.wins = $newWins
+        $rec.noms = $newNoms
+        $rec.aotyWin = @($finalArr | Where-Object { $_.category -eq "年度专辑" -and $_.won }).Count -gt 0
+        $rec.aotyNom = @($finalArr | Where-Object { $_.category -eq "年度专辑" }).Count -gt 0
+        if ($changed) {
+            $countChanges.Add("[SANITIZE] $($rec.artist) - $($rec.album) : ${oldWins}W/${oldNoms}N -> ${newWins}W/${newNoms}N")
+            $sanitizedCount++
+        }
+    }
+}
+Write-Host "Sanitized existing records: $sanitizedCount" -ForegroundColor Cyan
 
 $json = $records | ConvertTo-Json -Depth 6 -Compress
 [System.IO.File]::WriteAllText($OutPath, $json, (New-Object System.Text.UTF8Encoding($false)))
