@@ -297,11 +297,13 @@ public sealed class OfflineRankingsService
     private readonly IndexedCatalog<UserScoreOfflineRecord> _customUserScores = new();
     private readonly IndexedCatalog<CmSalesOfflineRecord> _customCmSales = new();
 
-    public OfflineRankingsService()
+    public OfflineRankingsService(string? customOverridesDirectory = null)
     {
-        var dataDir = Path.Combine(
-            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-            "AppleMusicCompanion");
+        var dataDir = string.IsNullOrWhiteSpace(customOverridesDirectory)
+            ? Path.Combine(
+                Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                "AppleMusicCompanion")
+            : customOverridesDirectory;
         Directory.CreateDirectory(dataDir);
         _overridesPath = Path.Combine(dataDir, "aoty_overrides.json");
         LoadData();

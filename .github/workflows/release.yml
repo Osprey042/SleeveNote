@@ -22,9 +22,18 @@ jobs:
         with:
           dotnet-version: '8.0.x'
 
+      - name: Ensure Inno Setup 6 is installed
+        shell: pwsh
+        run: |
+          if (-not (Get-Command ISCC.exe -ErrorAction SilentlyContinue) -and -not (Test-Path "C:\Program Files (x86)\Inno Setup 6\ISCC.exe")) {
+            choco install innosetup -y --no-progress
+          } else {
+            Write-Host "Inno Setup already available."
+          }
+
       - name: Run SmokeTests and build release artifacts
         shell: pwsh
-        run: pwsh -File .\build.ps1 -Mode release -SelfContained
+        run: pwsh -File .\build.ps1 -Mode release -SelfContained -RequireInstaller
 
       - name: Create GitHub Release
         if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
@@ -33,5 +42,6 @@ jobs:
           generate_release_notes: true
           files: |
             release/*.zip
+            release/*.exe
             release/SHA256SUMS.txt
             release/build-manifest.json

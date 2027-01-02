@@ -166,6 +166,7 @@ public partial class App : System.Windows.Application
             }
         });
         menu.Items.Add("打开运行日志", null, (_, _) => AppLogger.OpenLogDirectory());
+        menu.Items.Add("检查更新", null, (_, _) => _mainWindow?.TriggerUpdateCheckFromTray());
         menu.Items.Add("退出", null, (_, _) => ExitApp());
 
         _trayIcon.ContextMenuStrip = menu;

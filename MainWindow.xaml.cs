@@ -22,6 +22,7 @@ public partial class MainWindow : Window
     private readonly LocalSyncServerService _syncServer;
     private readonly CriticAggregatorService _critics;
     private readonly StreamingAndHddService _streamingHdd;
+    private readonly UpdateCheckService _updateChecker;
     private readonly WindowDockService _dock;
 
     private AppSettings _settings;
@@ -36,6 +37,13 @@ public partial class MainWindow : Window
     private string _liveMetricsInFlightTrackKey = string.Empty;
     private CancellationTokenSource? _fetchCts;
     private CancellationTokenSource? _liveMetricsCts;
+    private CancellationTokenSource? _updateCts;
+    private string _updateStatus = "idle"; // idle | checking | latest | available | failed
+    private string? _latestUpdateVersion;
+    private string? _latestUpdateTag;
+    private string? _latestUpdateUrl;
+    private bool _silentUpdateCheckStarted;
+    private bool _silentUpdateNotified;
 
     private static readonly JsonSerializerOptions JsonOpts = new()
     {
@@ -69,6 +77,7 @@ public partial class MainWindow : Window
         _syncServer.Start();
         _critics = new CriticAggregatorService(_db, _offline);
         _streamingHdd = new StreamingAndHddService();
+        _updateChecker = new UpdateCheckService();
         _dock = new WindowDockService(this);
 
         Width = Math.Clamp(_settings.PanelWidth, 320, 440);
@@ -143,6 +152,7 @@ public partial class MainWindow : Window
 
             _tracker.Start();
             await _smtc.StartAsync();
+            ScheduleSilentUpdateCheck();
         }
         catch (Exception ex)
         {
@@ -648,6 +658,16 @@ public partial class MainWindow : Window
                     {
                         PostToWeb("toast", new { message = $"复制诊断信息失败：{diagErr ?? "剪贴板被占用"}" });
                     }
+                    break;
+
+                case "checkForUpdates":
+                    _ = RunUpdateCheckAsync(isManual: true, fromTray: false);
+                    break;
+
+                case "openUpdateRelease":
+                    AppLogger.OpenExternalUrl(!string.IsNullOrWhiteSpace(_latestUpdateUrl)
+                        ? _latestUpdateUrl
+                        : UpdateCheckService.ReleasesPageUrl);
                     break;
 
                 case "openUrl":
@@ -1458,6 +1478,14 @@ public partial class MainWindow : Window
                 buildTimestamp = AppLogger.BuildTimestamp,
                 webView2Version = AppLogger.DetectedWebView2Version ?? "未知"
             },
+            updateInfo = new
+            {
+                status = _updateStatus,
+                currentVersion = AppLogger.AppVersion,
+                latestVersion = _latestUpdateVersion,
+                latestTag = _latestUpdateTag,
+                releaseUrl = _latestUpdateUrl ?? UpdateCheckService.ReleasesPageUrl
+            },
             dock = new
             {
                 isDrawerMode = _dock.IsDrawerMode,
@@ -1517,17 +1545,151 @@ public partial class MainWindow : Window
         ShowAndFocusFromTray();
     }
 
+    private void ScheduleSilentUpdateCheck()
+    {
+        if (_silentUpdateCheckStarted) return;
+        _silentUpdateCheckStarted = true;
+
+        _updateCts?.Cancel();
+        _updateCts?.Dispose();
+        var cts = new CancellationTokenSource();
+        _updateCts = cts;
+
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                await Task.Delay(TimeSpan.FromSeconds(6), cts.Token);
+                if (cts.Token.IsCancellationRequested) return;
+                await RunUpdateCheckAsync(isManual: false, fromTray: false, cts.Token);
+            }
+            catch (OperationCanceledException) { }
+            catch (Exception ex)
+            {
+                AppLogger.Warn("UpdateCheck", $"Background update check error: {ex.Message}");
+            }
+        }, cts.Token);
+    }
+
+    public void TriggerUpdateCheckFromTray()
+    {
+        _ = RunUpdateCheckAsync(isManual: true, fromTray: true);
+    }
+
+    private async Task RunUpdateCheckAsync(bool isManual, bool fromTray, CancellationToken ct = default)
+    {
+        if (isManual)
+        {
+            _updateStatus = "checking";
+            PushFullState();
+        }
+
+        var result = await _updateChecker.CheckLatestAsync(AppLogger.AppVersion, ct);
+        if (ct.IsCancellationRequested) return;
+
+        if (!result.Success)
+        {
+            if (isManual)
+            {
+                _updateStatus = "failed";
+                PushFullState();
+                if (fromTray && (_dock.IsHiddenToTray || !IsVisible))
+                {
+                    _ = Dispatcher.BeginInvoke(() =>
+                    {
+                        System.Windows.MessageBox.Show(
+                            "检查更新失败，请检查网络连接后重试。",
+                            "Sleeve Note - 检查更新",
+                            MessageBoxButton.OK,
+                            MessageBoxImage.Warning);
+                    });
+                }
+                else
+                {
+                    PostToWeb("toast", new { message = "检查更新失败，请稍后重试" });
+                }
+            }
+            return;
+        }
+
+        _latestUpdateVersion = result.LatestVersion;
+        _latestUpdateTag = result.LatestTag;
+        _latestUpdateUrl = result.ReleaseUrl;
+
+        if (result.HasUpdate)
+        {
+            _updateStatus = "available";
+            PushFullState();
+
+            var verLabel = !string.IsNullOrWhiteSpace(result.LatestTag) ? result.LatestTag : $"v{result.LatestVersion}";
+            if (isManual)
+            {
+                if (fromTray && (_dock.IsHiddenToTray || !IsVisible))
+                {
+                    _ = Dispatcher.BeginInvoke(() =>
+                    {
+                        var choice = System.Windows.MessageBox.Show(
+                            $"发现新版本 {verLabel}（当前版本 v{AppLogger.AppVersion}）。\n\n是否立即打开下载页面？",
+                            "Sleeve Note - 发现新版本",
+                            MessageBoxButton.YesNo,
+                            MessageBoxImage.Information);
+                        if (choice == MessageBoxResult.Yes)
+                        {
+                            AppLogger.OpenExternalUrl(_latestUpdateUrl ?? UpdateCheckService.ReleasesPageUrl);
+                        }
+                    });
+                }
+                else
+                {
+                    PostToWeb("toast", new { message = $"发现新版本 {verLabel}，可在设置中点击前往下载" });
+                }
+            }
+            else if (!_silentUpdateNotified)
+            {
+                _silentUpdateNotified = true;
+                PostToWeb("toast", new { message = $"发现新版本 {verLabel}，可在设置中前往下载" });
+            }
+        }
+        else
+        {
+            _updateStatus = "latest";
+            PushFullState();
+
+            if (isManual)
+            {
+                if (fromTray && (_dock.IsHiddenToTray || !IsVisible))
+                {
+                    _ = Dispatcher.BeginInvoke(() =>
+                    {
+                        System.Windows.MessageBox.Show(
+                            $"当前已是最新版本 v{AppLogger.AppVersion}。",
+                            "Sleeve Note - 检查更新",
+                            MessageBoxButton.OK,
+                            MessageBoxImage.Information);
+                    });
+                }
+                else
+                {
+                    PostToWeb("toast", new { message = $"当前已是最新 v{AppLogger.AppVersion}" });
+                }
+            }
+        }
+    }
+
     public void ShutdownServices()
     {
         _fetchCts?.Cancel();
         _fetchCts?.Dispose();
         _liveMetricsCts?.Cancel();
         _liveMetricsCts?.Dispose();
+        _updateCts?.Cancel();
+        _updateCts?.Dispose();
         _syncServer.Dispose();
         _dock.Dispose();
         _tracker.Dispose();
         _smtc.Dispose();
         _critics.Dispose();
         _streamingHdd.Dispose();
+        _updateChecker.Dispose();
     }
 }

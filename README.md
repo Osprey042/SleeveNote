@@ -18,7 +18,7 @@
 ### 1. 多端自动跟随与桌面交互
 - **四端 SMTC 自动监听与无缝切换**：自动识别 `Apple Music`、`Spotify`（桌面端与微软商店版）、`QQ音乐`、`网易云音乐`，播放哪端即自动跟随；自动过滤 Spotify 广告/空闲占位，清洗 QQ 音乐 `(Explicit)` 与 `/` 多歌手格式，网易云缺失专辑名时通过 iTunes Search API 自动反查补全。
 - **高 DPI 智能贴边与边缘细线**：支持 PerMonitorV2 高 DPI 自动吸附（过滤桌面歌词/工具窗），支持贴左 / 贴右 / 自由悬浮；主窗口最大化时切换为抽屉模式，可收起为 `10×88` 边缘细线并鼠标悬停唤起。
-- **托盘常驻与稳健剪贴板**：最小化到托盘后锁存不回弹，托盘左键单击即可唤起；剪贴板读写内置多轮重试与 Win32 原生兜底。
+- **托盘常驻、检查更新与稳健剪贴板**：最小化到托盘后锁存不回弹，托盘左键单击即可唤起；启动后静默检测 GitHub Releases 新版本（并在设置页「检查更新」与托盘右键菜单提供手动入口）；剪贴板读写内置多轮重试与 Win32 原生兜底。
 
 ### 2. 专辑区：权威乐评、格莱美与商业销量
 - **乐评与榜单（支持阈值自动折叠 / 一键展开全部）**：
@@ -59,15 +59,21 @@
 
 ## 安装与使用
 
-### 方式一：直接解压运行（推荐，免装 .NET 环境）
-从 `release\` 目录获取 **`SleeveNote_v1.1.1_win-x64-standalone.zip`**，解压到独立文件夹后双击 **`SleeveNote.exe`** 即可运行。
-- 已内置完整的 **.NET 8 Desktop Runtime**（`--self-contained true`），Windows 10 / 11 64 位系统开箱即用，无需额外安装 .NET 框架。
+### 方式一：Windows 安装包（推荐，支持控制面板卸载）
+从 [GitHub Releases](https://github.com/Osprey042/SleeveNote/releases) 下载 **`SleeveNote_v1.2.0_Setup_win-x64.exe`** 双击安装即可。
+- 基于 Inno Setup 6 构建，**免管理员权限**默认安装到当前用户目录，支持开始菜单、“应用和功能”标准卸载与覆盖升级。
+- 安装向导提供可选的**桌面快捷方式**与**开机自动启动**（静默驻留托盘）；卸载时自动清理开机自启项，并弹窗询问是否保留 `%LocalAppData%\AppleMusicCompanion\` 中的个人听歌数据与评分（默认保留）。
 - 若系统缺少 Microsoft Edge WebView2 Runtime，启动时会自动弹出中文引导并可一键前往微软官网下载。
-- 若已安装 .NET 8 Desktop Runtime，也可选用体积更小的框架依赖版 `release\SleeveNote_v1.1.1_win-x64.zip`。
 
-> **公开 Beta 说明**：当前版本尚未进行商业代码签名，也暂未提供独立安装器。下载运行可能触发 Windows SmartScreen 未知发布者提示，可通过随附的 `release\SHA256SUMS.txt` 核对压缩包与 `SleeveNote.exe` 哈希后选择“仍要运行”。若开启过“开机自动启动”，卸载删除文件夹前请先在设置中关闭该开关。
+### 方式二：便携免安装压缩包（解压即用）
+从 [GitHub Releases](https://github.com/Osprey042/SleeveNote/releases) 或 `release\` 目录获取 **`SleeveNote_v1.2.0_win-x64-standalone.zip`**，解压到独立文件夹后双击 **`SleeveNote.exe`** 即可运行。
+- 已内置完整的 **.NET 8 Desktop Runtime**（`--self-contained true`），Windows 10 / 11 64 位系统开箱即用，无需额外安装 .NET 框架。
+- 包内自带 **`uninstall.cmd`**（调用 `uninstall.ps1`）一键卸载清理工具：可结束运行进程、清理开机自启注册表项，并交互询问是否保留个人听歌数据（默认保留）。
+- 若已安装 .NET 8 Desktop Runtime，也可选用体积更小的框架依赖版 `release\SleeveNote_v1.2.0_win-x64.zip`。
 
-### 方式二：从源码编译、测试与打包（需 .NET 8 SDK）
+> **公开 Beta 说明**：当前版本尚未进行商业代码签名。下载运行可能触发 Windows SmartScreen 未知发布者提示，可通过随附的 `release\SHA256SUMS.txt` 核对安装包、压缩包与 `SleeveNote.exe` 哈希后选择“仍要运行”。
+
+### 方式三：从源码编译、测试与打包（需 .NET 8 SDK）
 ```powershell
 # 1. 如未安装 .NET 8 SDK，可先安装：
 winget install Microsoft.DotNet.SDK.8
@@ -75,16 +81,17 @@ winget install Microsoft.DotNet.SDK.8
 # 2. 直接编译并运行（Release）
 .\build.ps1
 
-# 3. 运行核心逻辑冒烟测试（重录分离、榜单匹配、SQLite 读写与缓存迁移）
+# 3. 运行核心逻辑冒烟测试（重录分离、榜单匹配、更新检测、TCP 同步、状态机与 SQLite）
 .\build.ps1 -Mode test
 
-# 4. 仅发布到 dist\（默认框架依赖版；加 -SelfContained 生成内置 .NET 运行时版）
+# 4. 仅发布到 dist\（默认框架依赖版；加 -SelfContained 生成内置 .NET 运行时版，并自动带入 uninstall.cmd）
 .\build.ps1 -Mode publish
 .\build.ps1 -Mode publish -SelfContained
 
-# 5. 同步发布到 dist\ 与 release\（自动跑测试、清空旧 dist、生成 zip / SHA256 / 清单）
-.\build.ps1 -Mode release                 # 轻量框架依赖版
-.\build.ps1 -Mode release -SelfContained  # 一键解压即用独立版（推荐分发）
+# 5. 同步发布到 dist\ 与 release\（若本机已安装 Inno Setup 6 会自动编译 Setup.exe）
+.\build.ps1 -Mode release                                # 轻量框架依赖版
+.\build.ps1 -Mode release -SelfContained                 # 便携独立版 + 可选安装包（推荐分发）
+.\build.ps1 -Mode release -SelfContained -RequireInstaller # 强制要求生成 Inno Setup 安装包（CI 使用）
 ```
 
 ### 发布前实机验收清单（人工确认）

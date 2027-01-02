@@ -1,4 +1,7 @@
 using System.IO;
+using System.Net;
+using System.Net.Http;
+using System.Text;
 using AppleMusicCompanion.Models;
 using AppleMusicCompanion.Services;
 
@@ -185,6 +188,242 @@ Test("MetadataCleaner normalizes typical Spotify multi-artist and album keys", (
         && daftAlbumKey.EndsWith("::random access memories", StringComparison.Ordinal)
         && !daftAlbumKey.Contains("deluxe", StringComparison.OrdinalIgnoreCase),
         $"Unexpected multi-artist album key: {daftAlbumKey}");
+});
+
+// 7. UpdateCheckService version parsing & comparison
+Test("UpdateCheckService parses and compares versions accurately", () =>
+{
+    Assert(UpdateCheckService.TryParseVersion("v1.2.0", out var v120) && v120 == new Version(1, 2, 0, 0), "Should parse v1.2.0");
+    Assert(UpdateCheckService.TryParseVersion("V1.10.0-beta.1+build42", out var v110) && v110 == new Version(1, 10, 0, 0), "Should ignore pre-release/build suffixes");
+    Assert(UpdateCheckService.TryParseVersion("1.2", out var v12) && v12 == new Version(1, 2, 0, 0), "Should normalize 2-part version");
+
+    Assert(UpdateCheckService.IsNewerVersion("v1.2.0", "1.1.1"), "v1.2.0 > 1.1.1");
+    Assert(UpdateCheckService.IsNewerVersion("1.10.0", "1.2.0"), "1.10.0 > 1.2.0");
+    Assert(!UpdateCheckService.IsNewerVersion("1.2.0", "1.2.0"), "1.2.0 == 1.2.0");
+    Assert(!UpdateCheckService.IsNewerVersion("1.2", "1.2.0"), "1.2 == 1.2.0");
+    Assert(!UpdateCheckService.IsNewerVersion("1.1.9", "1.2.0"), "1.1.9 < 1.2.0");
+    Assert(UpdateCheckService.IsNewerVersion("v1.2.0-beta.1", "1.1.1"), "v1.2.0-beta.1 > 1.1.1");
+    Assert(!UpdateCheckService.IsNewerVersion("v1.2.0+abc", "1.2.0"), "v1.2.0+abc == 1.2.0");
+
+    foreach (var bad in new[] { "", " ", "abc", "v", "1..2", "-1.0.0", "1.2.3.4.5" })
+    {
+        Assert(!UpdateCheckService.TryParseVersion(bad, out _), $"Should reject invalid version '{bad}'");
+        Assert(!UpdateCheckService.IsNewerVersion(bad, "1.0.0"), $"Should not report update for invalid tag '{bad}'");
+    }
+});
+
+// 8. LocalSyncServerService real TCP loopback E2E test (isolated overrides directory)
+Test("LocalSyncServerService handles loopback HTTP health, origin, JSON & sync E2E", () =>
+{
+    var tempOverridesDir = Path.Combine(AppContext.BaseDirectory, $"_smoke_sync_{Guid.NewGuid():N}");
+    try
+    {
+        var isolatedOffline = new OfflineRankingsService(tempOverridesDir);
+        using var server = new LocalSyncServerService(isolatedOffline);
+        server.Start();
+        Assert(server.IsRunning && server.Port >= 47832, $"Sync server failed to start (port={server.Port})");
+
+        using var client = new HttpClient { Timeout = TimeSpan.FromSeconds(5) };
+        var baseUrl = $"http://127.0.0.1:{server.Port}";
+
+        // GET /health -> 200
+        var healthResp = client.GetAsync($"{baseUrl}/health").GetAwaiter().GetResult();
+        var healthBody = healthResp.Content.ReadAsStringAsync().GetAwaiter().GetResult();
+        Assert(healthResp.StatusCode == HttpStatusCode.OK, $"Expected 200 from /health, got {healthResp.StatusCode}");
+        Assert(healthBody.Contains("\"ok\":true", StringComparison.OrdinalIgnoreCase) && healthBody.Contains("SleeveNote", StringComparison.Ordinal),
+            $"Unexpected /health body: {healthBody}");
+
+        // Illegal Origin -> 403
+        using (var evilReq = new HttpRequestMessage(HttpMethod.Post, $"{baseUrl}/sync")
+        {
+            Content = new StringContent("{\"source\":\"aoty_album\",\"items\":[]}", Encoding.UTF8, "application/json")
+        })
+        {
+            evilReq.Headers.TryAddWithoutValidation("Origin", "https://evil.example.com");
+            var evilResp = client.SendAsync(evilReq).GetAwaiter().GetResult();
+            Assert(evilResp.StatusCode == HttpStatusCode.Forbidden, $"Expected 403 for evil Origin, got {evilResp.StatusCode}");
+        }
+
+        // Literal "null" Origin -> 403
+        using (var nullReq = new HttpRequestMessage(HttpMethod.Post, $"{baseUrl}/sync")
+        {
+            Content = new StringContent("{\"source\":\"aoty_album\",\"items\":[]}", Encoding.UTF8, "application/json")
+        })
+        {
+            nullReq.Headers.TryAddWithoutValidation("Origin", "null");
+            var nullResp = client.SendAsync(nullReq).GetAwaiter().GetResult();
+            Assert(nullResp.StatusCode == HttpStatusCode.Forbidden, $"Expected 403 for null Origin, got {nullResp.StatusCode}");
+        }
+
+        // Invalid JSON -> 400
+        using (var badJsonReq = new HttpRequestMessage(HttpMethod.Post, $"{baseUrl}/sync")
+        {
+            Content = new StringContent("{not valid json", Encoding.UTF8, "application/json")
+        })
+        {
+            badJsonReq.Headers.TryAddWithoutValidation("Origin", "https://www.albumoftheyear.org");
+            var badJsonResp = client.SendAsync(badJsonReq).GetAwaiter().GetResult();
+            Assert(badJsonResp.StatusCode == HttpStatusCode.BadRequest, $"Expected 400 for invalid JSON, got {badJsonResp.StatusCode}");
+        }
+
+        // Valid aoty_album payload -> 200 & persisted in isolated directory
+        const string validPayload = """
+            {"source":"aoty_album","items":[{"artist":"SmokeTest Artist","album":"SmokeTest Album","aoty":88,"aotyCount":1234}]}
+            """;
+        using (var okReq = new HttpRequestMessage(HttpMethod.Post, $"{baseUrl}/sync")
+        {
+            Content = new StringContent(validPayload, Encoding.UTF8, "application/json")
+        })
+        {
+            okReq.Headers.TryAddWithoutValidation("Origin", "https://www.albumoftheyear.org");
+            var okResp = client.SendAsync(okReq).GetAwaiter().GetResult();
+            var okBody = okResp.Content.ReadAsStringAsync().GetAwaiter().GetResult();
+            Assert(okResp.StatusCode == HttpStatusCode.OK, $"Expected 200 for valid sync, got {okResp.StatusCode}");
+            Assert(okBody.Contains("\"imported\":1", StringComparison.OrdinalIgnoreCase), $"Expected imported=1, got {okBody}");
+        }
+
+        var overridesFile = Path.Combine(tempOverridesDir, "aoty_overrides.json");
+        Assert(File.Exists(overridesFile), "Expected aoty_overrides.json inside isolated directory");
+        var synced = isolatedOffline.FindUserScores("SmokeTest Artist", "SmokeTest Album", allowBuiltInSnapshot: false);
+        Assert(synced != null && synced.Aoty == 88 && synced.AotyCount == 1234, "Synced AOTY score not readable from isolated OfflineRankingsService");
+    }
+    finally
+    {
+        try { Directory.Delete(tempOverridesDir, recursive: true); } catch { }
+    }
+});
+
+// 9. ListeningTrackerService state machine test (no Thread.Sleep)
+Test("ListeningTrackerService tracks duration, play threshold, repeat-one & day rollover", () =>
+{
+    var tempTrackerDir = Path.Combine(AppContext.BaseDirectory, $"_smoke_tracker_{Guid.NewGuid():N}");
+    try
+    {
+        var db = new DatabaseService(tempTrackerDir);
+        var fakeNow = new DateTime(2027, 1, 2, 23, 55, 0);
+        using var tracker = new ListeningTrackerService(db, () => fakeNow);
+
+        var shortTrack = new NowPlayingState
+        {
+            IsConnected = true,
+            IsPlaying = true,
+            TrackKey = "artist::short",
+            AlbumKey = "artist::album",
+            ArtistKey = "artist",
+            Title = "Short",
+            Artist = "Artist",
+            Album = "Album",
+            DurationSeconds = 100, // min(60, 50% * 100) = 50s threshold
+            PositionSeconds = 0
+        };
+
+        tracker.OnPlaybackStateUpdated(shortTrack);
+        tracker.SimulateSecondTick(49);
+        var snap49 = tracker.GetCurrentSnapshot();
+        Assert(snap49.TrackListenSeconds == 49, $"Expected 49s listened, got {snap49.TrackListenSeconds}");
+        Assert(snap49.TrackPlayCount == 0, $"Expected 0 plays at 49s, got {snap49.TrackPlayCount}");
+
+        tracker.SimulateSecondTick(1);
+        var snap50 = tracker.GetCurrentSnapshot();
+        Assert(snap50.TrackListenSeconds == 50 && snap50.TrackPlayCount == 1 && snap50.AlbumPlayCount == 1,
+            $"Expected 1 play at 50s, got sec={snap50.TrackListenSeconds}, trackPlays={snap50.TrackPlayCount}, albumPlays={snap50.AlbumPlayCount}");
+
+        // Repeat-one loop from >=30s back to <8s should reset and count a 2nd play
+        tracker.OnTimelineUpdated(2, 100);
+        tracker.SimulateSecondTick(50);
+        var snapLoop = tracker.GetCurrentSnapshot();
+        Assert(snapLoop.TrackPlayCount == 2 && snapLoop.TrackListenSeconds == 100,
+            $"Expected 2 plays & 100s after repeat-one, got plays={snapLoop.TrackPlayCount}, sec={snapLoop.TrackListenSeconds}");
+
+        // Long track (240s -> min(60, 120) = 60s threshold)
+        var longTrack = new NowPlayingState
+        {
+            IsConnected = true,
+            IsPlaying = true,
+            TrackKey = "artist::long",
+            AlbumKey = "artist::album",
+            ArtistKey = "artist",
+            Title = "Long",
+            Artist = "Artist",
+            Album = "Album",
+            DurationSeconds = 240,
+            PositionSeconds = 0
+        };
+        tracker.OnPlaybackStateUpdated(longTrack);
+        tracker.SimulateSecondTick(59);
+        Assert(tracker.GetCurrentSnapshot().TrackPlayCount == 0, "240s track must not count play at 59s");
+        tracker.SimulateSecondTick(1);
+        Assert(tracker.GetCurrentSnapshot().TrackPlayCount == 1, "240s track must count play at 60s");
+
+        // Day rollover clears TodayListenSeconds while retaining TotalListenSeconds
+        fakeNow = fakeNow.AddDays(1);
+        var rolled = tracker.GetCurrentSnapshot();
+        Assert(rolled.TodayListenSeconds == 0, $"Expected TodayListenSeconds=0 after rollover, got {rolled.TodayListenSeconds}");
+        Assert(rolled.TotalListenSeconds >= 160, $"Expected TotalListenSeconds>=160 after rollover, got {rolled.TotalListenSeconds}");
+    }
+    finally
+    {
+        Microsoft.Data.Sqlite.SqliteConnection.ClearAllPools();
+        try { Directory.Delete(tempTrackerDir, recursive: true); } catch { }
+    }
+});
+
+// 10. MetadataCleaner edge cases
+Test("MetadataCleaner handles profanity uncensoring, protected artists & QQ '/' splitting", () =>
+{
+    Assert(MetadataCleaner.UncensorProfanity("F**k") == "Fuck", "Expected 'Fuck'");
+    Assert(MetadataCleaner.UncensorProfanity("F*CK LOVE") == "FUCK LOVE", "Expected 'FUCK LOVE'");
+    Assert(MetadataCleaner.UncensorProfanity("s**t") == "shit", "Expected 'shit'");
+    Assert(MetadataCleaner.UncensorProfanity("b***h") == "bitch", "Expected 'bitch'");
+    Assert(MetadataCleaner.UncensorProfanity("Clean Title") == "Clean Title", "Clean title must remain unchanged");
+
+    Assert(MetadataCleaner.ExtractPrimaryArtist("AC/DC") == "AC/DC", "AC/DC must not be split");
+    Assert(MetadataCleaner.ExtractPrimaryArtist("AC/DC / Guest") == "AC/DC", "AC/DC collab should keep AC/DC");
+    Assert(MetadataCleaner.ExtractPrimaryArtist("Tyler, The Creator") == "Tyler, The Creator", "Tyler, The Creator must not be split");
+    Assert(MetadataCleaner.ExtractPrimaryArtist("Tyler, The Creator, Kali Uchis") == "Tyler, The Creator", "Tyler collab should keep Tyler, The Creator");
+    Assert(MetadataCleaner.ExtractPrimaryArtist("Black Country, New Road") == "Black Country, New Road", "Black Country, New Road must not be split");
+
+    Assert(MetadataCleaner.ExtractPrimaryArtist("Kendrick Lamar / SZA") == "Kendrick Lamar", "QQ '/' artist split failed");
+    Assert(MetadataCleaner.ExtractPrimaryArtist("Taylor Swift/Post Malone") == "Taylor Swift", "Compact '/' artist split failed");
+});
+
+// 11. Multi-box Wikipedia ratings extraction regression (Bjork Post / Homogenic)
+Test("CriticAggregatorService extracts both Contemporary and Retrospective rating boxes", () =>
+{
+    const string sampleWiki = """
+        {{Music ratings
+        | subtitle = Contemporary reviews
+        | rev1 = [[AllMusic]]
+        | rev1score = {{Rating|5|5}}
+        }}
+        Some article prose between boxes.
+        {{Music ratings
+        | subtitle = Retrospective reviews
+        | rev1 = ''[[Pitchfork (website)|Pitchfork]]''
+        | rev1score = 10/10
+        | rev2 = ''[[Slant Magazine]]''
+        | rev2score = {{Rating|5|5}}
+        }}
+        """;
+    var blocks = CriticAggregatorService.ExtractAllTemplateBlocks(sampleWiki, "Album ratings", "Music ratings");
+    Assert(blocks.Count == 2, $"Expected 2 rating blocks, got {blocks.Count}");
+    Assert(blocks[0].Contains("Contemporary reviews", StringComparison.Ordinal), "First block should be Contemporary");
+    Assert(blocks[1].Contains("Retrospective reviews", StringComparison.Ordinal) && blocks[1].Contains("Pitchfork", StringComparison.Ordinal),
+        "Second block should be Retrospective containing Pitchfork");
+});
+
+// 12. IFPI split alias deduplication regression
+Test("OfflineRankingsService loads merged IFPI entries without upstream spelling splits", () =>
+{
+    var enhypen = offline.FindIfpiAlbum("ENHYPEN", "ROMANCE: UNTOLD");
+    Assert(enhypen != null && enhypen.Entries.Count == 2, $"Expected 2 merged ENHYPEN entries, got {enhypen?.Entries.Count ?? 0}");
+    Assert(enhypen!.Entries.Any(e => e.Chart == "album_sales" && e.Rank == 2) && enhypen.Entries.Any(e => e.Chart == "global_album" && e.Rank == 4),
+        "ENHYPEN merged entries missing expected ranks");
+
+    var laroi = offline.FindIfpiAlbum("The Kid LAROI", "F*CK LOVE");
+    Assert(laroi != null && laroi.Entries.Count == 2, $"Expected 2 merged F*CK LOVE entries, got {laroi?.Entries.Count ?? 0}");
+    Assert(laroi!.Entries.Any(e => e.Year == 2021 && e.Rank == 7) && laroi.Entries.Any(e => e.Year == 2022 && e.Rank == 19),
+        "F*CK LOVE merged entries missing expected years/ranks");
 });
 
 Console.WriteLine($"SmokeTests summary: {passed} passed, {failed} failed.");

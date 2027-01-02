@@ -5,12 +5,13 @@ namespace AppleMusicCompanion.Services;
 public sealed class ListeningTrackerService : IDisposable
 {
     private readonly DatabaseService _db;
+    private readonly Func<DateTime> _nowProvider;
     private readonly System.Timers.Timer _tickTimer;
     private readonly object _lock = new();
 
     private NowPlayingState? _activeTrack;
     private ListeningSnapshot? _cachedSnapshot;
-    private string _cachedDateKey = DateTime.Now.ToString("yyyy-MM-dd");
+    private string _cachedDateKey;
     private bool _trackCountedInAlbumHeard;
     private long _pendingFlushSeconds;
     private double _sessionTrackSeconds;
@@ -19,14 +20,24 @@ public sealed class ListeningTrackerService : IDisposable
 
     public event Action<ListeningSnapshot>? StatsUpdated;
 
-    public ListeningTrackerService(DatabaseService db)
+    public ListeningTrackerService(DatabaseService db, Func<DateTime>? nowProvider = null)
     {
         _db = db;
+        _nowProvider = nowProvider ?? (() => DateTime.Now);
+        _cachedDateKey = _nowProvider().ToString("yyyy-MM-dd");
         _tickTimer = new System.Timers.Timer(1000)
         {
             AutoReset = true
         };
         _tickTimer.Elapsed += (_, _) => OnSecondTick();
+    }
+
+    internal void SimulateSecondTick(int seconds = 1)
+    {
+        for (int i = 0; i < seconds; i++)
+        {
+            OnSecondTick();
+        }
     }
 
     public void Start() => _tickTimer.Start();
@@ -167,6 +178,7 @@ public sealed class ListeningTrackerService : IDisposable
             {
                 _activeTrack.PositionSeconds += 1.0;
             }
+            _lastObservedPosition = _activeTrack.PositionSeconds;
 
             // Increment cached counters in memory (zero SQLite reads per second)
             var snap = _cachedSnapshot!;
@@ -194,12 +206,12 @@ public sealed class ListeningTrackerService : IDisposable
 
             if (!_playCountedForSession && _sessionTrackSeconds >= threshold)
             {
-                _db.FlushAndRecordTrackPlay(_activeTrack, _pendingFlushSeconds);
+                _db.FlushAndRecordTrackPlay(_activeTrack, _pendingFlushSeconds, _cachedDateKey);
                 _pendingFlushSeconds = 0;
                 _playCountedForSession = true;
 
                 snap.TrackPlayCount++;
-                var nowIso = DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss");
+                var nowIso = _nowProvider().ToString("yyyy-MM-dd HH:mm:ss");
                 snap.TrackFirstPlayedAt ??= nowIso;
                 snap.TrackLastPlayedAt = nowIso;
                 if (!string.IsNullOrWhiteSpace(_activeTrack.AlbumKey))
@@ -232,7 +244,7 @@ public sealed class ListeningTrackerService : IDisposable
 
     private void ReloadSnapshotLocked()
     {
-        _cachedDateKey = DateTime.Now.ToString("yyyy-MM-dd");
+        _cachedDateKey = _nowProvider().ToString("yyyy-MM-dd");
         if (_activeTrack == null || !_activeTrack.IsConnected)
         {
             _cachedSnapshot = _db.GetListeningSnapshot(string.Empty, string.Empty, string.Empty, 0);
@@ -256,7 +268,7 @@ public sealed class ListeningTrackerService : IDisposable
 
     private void SyncDayRolloverLocked()
     {
-        var todayKey = DateTime.Now.ToString("yyyy-MM-dd");
+        var todayKey = _nowProvider().ToString("yyyy-MM-dd");
         if (!string.Equals(_cachedDateKey, todayKey, StringComparison.Ordinal))
         {
             FlushLocked();

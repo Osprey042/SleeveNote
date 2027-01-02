@@ -441,7 +441,12 @@
             <label class="setting-label">版本与运行诊断</label>
             <div class="sync-card">
               <div class="sync-desc" id="appVersionInfo">Sleeve Note</div>
+              <div class="update-status-row hidden" id="updateStatusRow">
+                <span class="update-status-text" id="updateStatusText"></span>
+                <button class="tiny-link hidden" id="btnDownloadUpdate" type="button">前往下载 ↗</button>
+              </div>
               <div class="import-actions">
+                <button class="pill-btn subtle" id="btnCheckUpdate" type="button">检查更新</button>
                 <button class="pill-btn subtle" id="btnOpenLogs" type="button">打开运行日志</button>
                 <button class="pill-btn subtle" id="btnCopyDiagnostics" type="button">复制诊断信息</button>
               </div>

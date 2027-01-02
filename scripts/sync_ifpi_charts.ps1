@@ -6,7 +6,7 @@ $ErrorActionPreference = 'Stop'
 [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
 
 $ua = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36'
-$wikiUa = 'AppleMusicCompanion/1.3 (https://github.com/local/apple-music-companion; Windows Desktop Viewer)'
+$wikiUa = 'SleeveNote/1.2.0 (https://github.com/Osprey042/SleeveNote; data-sync)'
 
 function Decode-Html([string]$s) {
     if ([string]::IsNullOrWhiteSpace($s)) { return '' }
@@ -38,15 +38,29 @@ $singleRecords = New-Object System.Collections.Generic.List[object]
 $seenAlbum = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::Ordinal)
 $seenSingle = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::Ordinal)
 
+function Normalize-IfpiArtistAlias([string]$artist) {
+    $a = if ($null -eq $artist) { '' } else { $artist.Trim() }
+    if ($a -ieq 'ENHYPHEN') { return 'ENHYPEN' }
+    return $a
+}
+
+function Normalize-IfpiAlbumAlias([string]$album) {
+    $t = if ($null -eq $album) { '' } else { $album.Trim() }
+    if ($t -ieq 'F*CK LOVE (Mix Tape)') { return 'F*CK LOVE' }
+    return $t
+}
+
 function Add-IfpiAlbum([int]$year, [int]$rank, [string]$artist, [string]$album, [string]$chart, [string]$units = '') {
+    $artist = Normalize-IfpiArtistAlias $artist
+    $album = Normalize-IfpiAlbumAlias $album
     if ([string]::IsNullOrWhiteSpace($artist) -or [string]::IsNullOrWhiteSpace($album)) { return }
     $k = "$year|$chart|$rank"
     if ($seenAlbum.Add($k)) {
         $albumRecords.Add([PSCustomObject]@{
             year = $year
             rank = $rank
-            artist = $artist.Trim()
-            album = $album.Trim()
+            artist = $artist
+            album = $album
             chart = $chart
             units = $units.Trim()
         })
@@ -54,13 +68,14 @@ function Add-IfpiAlbum([int]$year, [int]$rank, [string]$artist, [string]$album, 
 }
 
 function Add-IfpiSingle([int]$year, [int]$rank, [string]$artist, [string]$track, [string]$units = '') {
+    $artist = Normalize-IfpiArtistAlias $artist
     if ([string]::IsNullOrWhiteSpace($artist) -or [string]::IsNullOrWhiteSpace($track)) { return }
     $k = "$year|$rank"
     if ($seenSingle.Add($k)) {
         $singleRecords.Add([PSCustomObject]@{
             year = $year
             rank = $rank
-            artist = $artist.Trim()
+            artist = $artist
             track = $track.Trim()
             units = $units.Trim()
         })

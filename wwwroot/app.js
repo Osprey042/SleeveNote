@@ -2608,12 +2608,64 @@
     const verEl = $('appVersionInfo');
     if (verEl) {
       const info = appState.appInfo || {};
-      const ver = info.version ? `v${info.version}` : 'v1.0.0';
+      const ver = info.version ? `v${info.version}` : 'v1.2.0';
       const build = info.buildTimestamp ? ` · 构建 ${info.buildTimestamp}` : '';
       const wv = info.webView2Version ? ` · WebView2 ${info.webView2Version}` : '';
       verEl.textContent = `Sleeve Note ${ver}${build}${wv}`;
     }
+    renderUpdateStatus();
     $('settingsModal').classList.remove('hidden');
+  }
+
+  function renderUpdateStatus() {
+    const row = $('updateStatusRow');
+    const txt = $('updateStatusText');
+    const dlBtn = $('btnDownloadUpdate');
+    const checkBtn = $('btnCheckUpdate');
+    const settingsBtn = $('btnSettings');
+    const u = appState.updateInfo || {};
+    const status = u.status || 'idle';
+    const curVer = u.currentVersion || (appState.appInfo && appState.appInfo.version) || '1.2.0';
+    const latestLabel = u.latestTag || (u.latestVersion ? `v${u.latestVersion}` : '');
+
+    if (settingsBtn) {
+      settingsBtn.classList.toggle('has-update', status === 'available');
+      settingsBtn.title = status === 'available' && latestLabel
+        ? `阈值与显示设置（发现新版本 ${latestLabel}）`
+        : '阈值与显示设置';
+    }
+
+    if (checkBtn) {
+      checkBtn.disabled = status === 'checking';
+      checkBtn.textContent = status === 'checking' ? '检查中…' : '检查更新';
+    }
+
+    if (!row || !txt || !dlBtn) return;
+
+    if (status === 'checking') {
+      txt.textContent = '检查中…';
+      txt.classList.remove('is-available');
+      dlBtn.classList.add('hidden');
+      row.classList.remove('hidden');
+    } else if (status === 'available' && latestLabel) {
+      txt.textContent = `发现新版本 ${latestLabel} ·`;
+      txt.classList.add('is-available');
+      dlBtn.classList.remove('hidden');
+      row.classList.remove('hidden');
+    } else if (status === 'latest') {
+      txt.textContent = `当前已是最新 v${curVer}`;
+      txt.classList.remove('is-available');
+      dlBtn.classList.add('hidden');
+      row.classList.remove('hidden');
+    } else if (status === 'failed') {
+      txt.textContent = '检查失败';
+      txt.classList.remove('is-available');
+      dlBtn.classList.add('hidden');
+      row.classList.remove('hidden');
+    } else {
+      row.classList.add('hidden');
+      dlBtn.classList.add('hidden');
+    }
   }
 
   function renderOverridesStatus() {
@@ -3156,6 +3208,12 @@
     if ($('btnCopyDiagnostics')) {
       $('btnCopyDiagnostics').addEventListener('click', () => postHost('copyDiagnostics'));
     }
+    if ($('btnCheckUpdate')) {
+      $('btnCheckUpdate').addEventListener('click', () => postHost('checkForUpdates'));
+    }
+    if ($('btnDownloadUpdate')) {
+      $('btnDownloadUpdate').addEventListener('click', () => postHost('openUpdateRelease'));
+    }
     $('btnExportJson').addEventListener('click', () => postHost('exportArchive', { format: 'json' }));
     $('btnExportCsv').addEventListener('click', () => postHost('exportArchive', { format: 'csv' }));
 
@@ -3370,6 +3428,7 @@
         }
         render();
         renderOverridesStatus();
+        renderUpdateStatus();
       } else if (msg.type === 'statsTick') {
         if (!demoMode && msg.payload && msg.payload.stats) {
           appState.stats = msg.payload.stats;

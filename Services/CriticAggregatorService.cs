@@ -14,7 +14,7 @@ public sealed partial class CriticAggregatorService : IDisposable
     private readonly HttpClient _http;
     private readonly System.Collections.Concurrent.ConcurrentDictionary<string, List<RiaaAlbumOfflineRecord>> _liveRiaaCache = new(StringComparer.Ordinal);
 
-    public const int CurrentCacheSchemaVersion = 24;
+    public const int CurrentCacheSchemaVersion = 25;
 
     private static readonly SemaphoreSlim MbRateGate = new(1, 1);
     private static DateTime _lastMbRequestUtc = DateTime.MinValue;
@@ -1441,18 +1441,22 @@ public sealed partial class CriticAggregatorService : IDisposable
             }
         }
 
-        // 1. Parse {{Album ratings}} / {{Music ratings}} / {{Album reviews}} / {{Professional reviews}} template
-        var ratingsBlock = ExtractTemplateBlock(wiki, "Album ratings")
-            ?? ExtractTemplateBlock(wiki, "Music ratings")
-            ?? ExtractTemplateBlock(wiki, "Album reviews")
-            ?? ExtractTemplateBlock(wiki, "Professional reviews")
-            ?? ExtractTemplateBlock(wiki, "Infobox album ratings");
-        if (!string.IsNullOrWhiteSpace(ratingsBlock))
+        // 1. Parse all {{Album ratings}} / {{Music ratings}} / {{Album reviews}} / {{Professional reviews}} templates
+        // Classic albums (e.g. Bjork's Post / Homogenic) split Contemporary and Retrospective reviews into two separate boxes;
+        // processing all blocks in order lets Contemporary take precedence while Retrospective fills missing publications (e.g. Pitchfork / Slant).
+        var ratingBlocks = ExtractAllTemplateBlocks(
+            wiki,
+            "Album ratings",
+            "Music ratings",
+            "Album reviews",
+            "Professional reviews",
+            "Infobox album ratings");
+        foreach (var ratingsBlock in ratingBlocks)
         {
             var templateParams = ParseTopLevelTemplateParameters(ratingsBlock);
 
             // Metacritic from | MC = ... or | aggN = Metacritic + | aggNScore = ...
-            if (templateParams.TryGetValue("mc", out var mcRaw))
+            if (critics.MetacriticScore == null && templateParams.TryGetValue("mc", out var mcRaw))
             {
                 var mcClean = Regex.Replace(mcRaw, @"<!--[\s\S]*?-->|<ref\b[^>]*>[\s\S]*?</ref>|<ref\b[^/>]*/>", " ", RegexOptions.IgnoreCase);
                 var mcMatch = Regex.Match(mcClean, @"\b(\d{1,3})\s*(?:/\s*100)?\b");
@@ -2568,30 +2572,53 @@ public sealed partial class CriticAggregatorService : IDisposable
 
     private static string? ExtractTemplateBlock(string wiki, string templateName)
     {
-        var pattern = @"\{\{\s*" + Regex.Escape(templateName).Replace(@"\ ", @"[\s_]+") + @"\b";
-        var m = Regex.Match(wiki, pattern, RegexOptions.IgnoreCase);
-        if (!m.Success) return null;
-        int idx = m.Index;
+        var blocks = ExtractAllTemplateBlocks(wiki, templateName);
+        return blocks.Count > 0 ? blocks[0] : null;
+    }
 
-        int depth = 0;
-        for (int i = idx; i < wiki.Length - 1; i++)
+    internal static List<string> ExtractAllTemplateBlocks(string wiki, params string[] templateNames)
+    {
+        var results = new List<string>();
+        if (string.IsNullOrEmpty(wiki) || templateNames.Length == 0) return results;
+
+        var escaped = templateNames.Select(n => Regex.Escape(n).Replace(@"\ ", @"[\s_]+"));
+        var pattern = @"\{\{\s*(?:" + string.Join("|", escaped) + @")\b";
+        var regex = new Regex(pattern, RegexOptions.IgnoreCase, TimeSpan.FromSeconds(2));
+        int searchFrom = 0;
+
+        while (searchFrom < wiki.Length)
         {
-            if (wiki[i] == '{' && wiki[i + 1] == '{')
+            var m = regex.Match(wiki, searchFrom);
+            if (!m.Success) break;
+
+            int idx = m.Index;
+            int depth = 0;
+            int endIdx = -1;
+            for (int i = idx; i < wiki.Length - 1; i++)
             {
-                depth++;
-                i++;
-            }
-            else if (wiki[i] == '}' && wiki[i + 1] == '}')
-            {
-                depth--;
-                i++;
-                if (depth == 0)
+                if (wiki[i] == '{' && wiki[i + 1] == '{')
                 {
-                    return wiki.Substring(idx, i - idx + 1);
+                    depth++;
+                    i++;
+                }
+                else if (wiki[i] == '}' && wiki[i + 1] == '}')
+                {
+                    depth--;
+                    i++;
+                    if (depth == 0)
+                    {
+                        endIdx = i;
+                        break;
+                    }
                 }
             }
+
+            if (endIdx < 0) break;
+            results.Add(wiki.Substring(idx, endIdx - idx + 1));
+            searchFrom = endIdx + 1;
         }
-        return null;
+
+        return results;
     }
 
     private static Dictionary<string, string> ParseTopLevelTemplateParameters(string templateBlock)

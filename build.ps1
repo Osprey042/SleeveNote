@@ -1,7 +1,8 @@
 ﻿param(
     [ValidateSet("run", "build", "test", "publish", "release")]
     [string]$Mode = "run",
-    [switch]$SelfContained
+    [switch]$SelfContained,
+    [switch]$RequireInstaller
 )
 
 $ErrorActionPreference = "Stop"
@@ -77,6 +78,14 @@ function Invoke-CleanPublish {
     if ($LASTEXITCODE -ne 0) {
         throw "dotnet publish 失败（退出码 $LASTEXITCODE）"
     }
+
+    # Copy portable uninstaller helpers into dist\ so standalone zip ships with one-click cleanup
+    foreach ($helperName in @("uninstall.ps1", "uninstall.cmd")) {
+        $helperSrc = Join-Path $ProjectDir (Join-Path "scripts" $helperName)
+        if (Test-Path $helperSrc) {
+            Copy-Item -Path $helperSrc -Destination (Join-Path $OutDir $helperName) -Force
+        }
+    }
 }
 
 if ($Mode -eq "build") {
@@ -122,7 +131,7 @@ elseif ($Mode -eq "release") {
     New-Item -ItemType Directory -Force -Path $stageDir | Out-Null
 
     # Explicit allowlist so stray host/cache folders (Microsoft/, NuGet/, .preview/, *.zip) never leak into Source.zip
-    $allowDirs = @("Models", "Services", "Data", "wwwroot", "scripts", "tests")
+    $allowDirs = @("Assets", "installer", "Models", "Services", "Data", "wwwroot", "scripts", "tests")
     $allowRootFiles = @(
         "AppleMusicCompanion.csproj",
         "App.xaml",
@@ -156,17 +165,79 @@ elseif ($Mode -eq "release") {
     [System.IO.Compression.ZipFile]::CreateFromDirectory($stageDir, $srcZipPath, [System.IO.Compression.CompressionLevel]::Optimal, $false)
     Remove-Item $stageDir -Recurse -Force
 
+    # Optional Inno Setup installer compilation
+    $setupExeName = "SleeveNote_v${AppVersion}_Setup_win-x64.exe"
+    $setupExePath = Join-Path $relDir $setupExeName
+    if (Test-Path $setupExePath) { Remove-Item $setupExePath -Force }
+
+    $issPath = Join-Path $ProjectDir "installer\SleeveNote.iss"
+    $isccPath = $null
+    $isccCmd = Get-Command ISCC.exe -ErrorAction SilentlyContinue
+    if ($isccCmd) {
+        $isccPath = $isccCmd.Source
+    } else {
+        foreach ($cand in @(
+            "C:\Program Files (x86)\Inno Setup 6\ISCC.exe",
+            "C:\Program Files\Inno Setup 6\ISCC.exe"
+        )) {
+            if (Test-Path $cand) {
+                $isccPath = $cand
+                break
+            }
+        }
+    }
+
+    $hasSetupExe = $false
+    if ($isccPath -and (Test-Path $issPath)) {
+        Write-Host "[*] 正在使用 Inno Setup 编译安装包 $setupExeName ..." -ForegroundColor Cyan
+        & $isccPath "/DMyAppVersion=$AppVersion" $issPath
+        if ($LASTEXITCODE -ne 0) {
+            throw "Inno Setup 编译安装包失败（退出码 $LASTEXITCODE）"
+        }
+        if (-not (Test-Path $setupExePath)) {
+            throw "未找到生成的安装包文件：$setupExePath"
+        }
+        $hasSetupExe = $true
+    } elseif ($RequireInstaller) {
+        throw "指定了 -RequireInstaller，但未找到 Inno Setup 6 (ISCC.exe)。"
+    } else {
+        Write-Host "[!] 未检测到 Inno Setup 6 (ISCC.exe)，跳过安装包编译（便携 zip 与源码包已生成）。" -ForegroundColor Yellow
+    }
+
     $exePath = Join-Path $outDir "SleeveNote.exe"
     $exeHash  = (Get-FileHash -Path $exePath -Algorithm SHA256).Hash.ToLowerInvariant()
     $distHash = (Get-FileHash -Path $distZipPath -Algorithm SHA256).Hash.ToLowerInvariant()
     $srcHash  = (Get-FileHash -Path $srcZipPath -Algorithm SHA256).Hash.ToLowerInvariant()
 
-    $sumsPath = Join-Path $relDir "SHA256SUMS.txt"
-    @(
+    $sumLines = @(
         "$distHash  $distZipName"
         "$srcHash  $srcZipName"
-        "$exeHash  dist/SleeveNote.exe"
-    ) | Set-Content -Path $sumsPath -Encoding UTF8
+    )
+    $artifacts = @(
+        [ordered]@{
+            name      = $distZipName
+            sizeBytes = (Get-Item $distZipPath).Length
+            sha256    = $distHash
+        },
+        [ordered]@{
+            name      = $srcZipName
+            sizeBytes = (Get-Item $srcZipPath).Length
+            sha256    = $srcHash
+        }
+    )
+    if ($hasSetupExe) {
+        $setupHash = (Get-FileHash -Path $setupExePath -Algorithm SHA256).Hash.ToLowerInvariant()
+        $sumLines += "$setupHash  $setupExeName"
+        $artifacts += [ordered]@{
+            name      = $setupExeName
+            sizeBytes = (Get-Item $setupExePath).Length
+            sha256    = $setupHash
+        }
+    }
+    $sumLines += "$exeHash  dist/SleeveNote.exe"
+
+    $sumsPath = Join-Path $relDir "SHA256SUMS.txt"
+    $sumLines | Set-Content -Path $sumsPath -Encoding UTF8
 
     $trackedSourceFiles = @()
     foreach ($dirName in $allowDirs) {
@@ -191,18 +262,7 @@ elseif ($Mode -eq "release") {
         latestSourceFile    = if ($latestSrc) { $latestSrc.FullName.Substring($ProjectDir.Length + 1) } else { "" }
         latestSourceTime    = if ($latestSrc) { $latestSrc.LastWriteTime.ToString("yyyy-MM-dd HH:mm:ss") } else { "" }
         exeLastWriteTime    = (Get-Item $exePath).LastWriteTime.ToString("yyyy-MM-dd HH:mm:ss")
-        artifacts           = @(
-            [ordered]@{
-                name      = $distZipName
-                sizeBytes = (Get-Item $distZipPath).Length
-                sha256    = $distHash
-            },
-            [ordered]@{
-                name      = $srcZipName
-                sizeBytes = (Get-Item $srcZipPath).Length
-                sha256    = $srcHash
-            }
-        )
+        artifacts           = $artifacts
     }
     $manifestPath = Join-Path $relDir "build-manifest.json"
     $manifest | ConvertTo-Json -Depth 4 | Set-Content -Path $manifestPath -Encoding UTF8
@@ -212,6 +272,9 @@ elseif ($Mode -eq "release") {
     Write-Host "  - 运行目录：$outDir\SleeveNote.exe" -ForegroundColor White
     Write-Host "  - 运行压缩包：$distZipPath ($([math]::Round((Get-Item $distZipPath).Length / 1MB, 2)) MB)" -ForegroundColor White
     Write-Host "  - 源码压缩包：$srcZipPath ($([math]::Round((Get-Item $srcZipPath).Length / 1MB, 2)) MB)" -ForegroundColor White
+    if ($hasSetupExe) {
+        Write-Host "  - 安装包：$setupExePath ($([math]::Round((Get-Item $setupExePath).Length / 1MB, 2)) MB)" -ForegroundColor White
+    }
     Write-Host "  - 校验与清单：$sumsPath | $manifestPath" -ForegroundColor Gray
 }
 else {

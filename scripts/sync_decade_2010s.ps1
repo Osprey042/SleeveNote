@@ -2,7 +2,7 @@ $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.Net.Http
 
 $outPath = Join-Path (Split-Path -Parent $PSScriptRoot) 'Data\decade_2010s_lists.json'
-$ua = @{ 'User-Agent' = 'AppleMusicCompanion/1.4 (https://github.com/local/apple-music-companion; decade-end sync)' }
+$ua = @{ 'User-Agent' = 'SleeveNote/1.2.0 (https://github.com/Osprey042/SleeveNote; data-sync)' }
 
 $lists = @(
     @{ Name = 'Pitchfork';        Path = '/2010s/pitchfork-the-200-best-albums-of-the-2010s';          Order = 1 }
